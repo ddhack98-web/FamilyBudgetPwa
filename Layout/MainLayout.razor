@@ -1,0 +1,18 @@
+﻿@inherits LayoutComponentBase
+
+<div class="mobile-shell">
+    @Body
+</div>
+
+<style>
+    .mobile-shell {
+        max-width: 480px;
+        min-height: 100vh;
+        margin: 0 auto;
+        background-color: #f4f6f9;
+        color: #1f2937;
+        font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
+        padding-bottom: calc(76px + env(safe-area-inset-bottom));
+        box-shadow: 0 0 20px rgba(0, 0, 0, 0.05);
+    }
+</style>

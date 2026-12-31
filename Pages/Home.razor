@@ -1,0 +1,2229 @@
+﻿@page "/"
+@implements IDisposable
+@using MonthlyBudgetPwa.Models
+@using MonthlyBudgetPwa.Services
+@inject BudgetService BudgetSvc
+@inject IJSRuntime JS
+
+<div class="app-container">
+    <header class="top-header">
+        <div class="month-nav">
+            <button class="nav-arrow" @onclick="() => ChangeMonth(-1)">◀</button>
+            <h1 class="current-month-title">@DisplayYearMonth</h1>
+            <button class="nav-arrow" @onclick="() => ChangeMonth(1)">▶</button>
+        </div>
+    </header>
+
+    @if (!string.IsNullOrEmpty(statusMessage))
+    {
+        <div class="toast-banner" @onclick="() => statusMessage = string.Empty">
+            @statusMessage
+        </div>
+    }
+
+    <section class="card budget-card">
+        <div class="budget-header">
+            <span class="label">이번 달 예산</span>
+            @if (isEditingBudget)
+            {
+                <div class="budget-edit-row">
+                    <input type="number" inputmode="numeric" class="input-sm" @bind="editBudgetInput" placeholder="예산 금액" />
+                    <button class="btn-primary-xs" @onclick="SaveBudget">저장</button>
+                    <button class="btn-ghost-xs" @onclick="() => isEditingBudget = false">취소</button>
+                </div>
+            }
+            else
+            {
+                <button class="budget-amount-btn" @onclick="StartEditBudget">
+                    @CurrentBudget.ToString("N0")원 ✎
+                </button>
+            }
+        </div>
+
+        <div class="remaining-box">
+            <div class="remaining-label">남은 예산</div>
+            <div class="remaining-value @(RemainingBudget < 0 ? "text-danger" : "text-primary")">
+                @RemainingBudget.ToString("N0")원
+            </div>
+            @if (CurrentBudget > 0 && RemainingDays > 0)
+            {
+                <div class="daily-guide">
+                    남은 @RemainingDays 일간 하루 권장 지출: <strong>@DailyRecommended.ToString("N0")원</strong>
+                </div>
+            }
+        </div>
+
+        <div class="progress-wrap">
+            <div class="progress-track">
+                <div class="progress-fill @ProgressColorClass" style="width: @(Math.Min(UsagePercent, 100))%"></div>
+            </div>
+            <div class="progress-meta">
+                <span>예산지출 @MonthBudgetExpense.ToString("N0")원 (@UsagePercent%)</span>
+                <span class="text-income">수입 +@MonthIncome.ToString("N0")원</span>
+            </div>
+            <div class="extra-summary-list">
+                <div class="extra-summary-row">
+                    <span>예산 외 지출 (예산 차감 제외)</span>
+                    <strong class="@(MonthOutOfBudgetExpense > 0 ? "text-oob" : "")">@MonthOutOfBudgetExpense.ToString("N0")원</strong>
+                </div>
+                <div class="extra-summary-row">
+                    <span>고정지출 (예산 차감 제외)</span>
+                    <strong class="@(MonthFixedExpense > 0 ? "text-fixed" : "")">@MonthFixedExpense.ToString("N0")원</strong>
+                </div>
+                <div class="extra-summary-row total-expense-row">
+                    <span>총 사용 금액 (예산+예산외+고정)</span>
+                    <strong>@MonthTotalExpense.ToString("N0")원</strong>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    @if (activeTab == 0)
+    {
+        <section class="card">
+            <div class="section-title-row">
+                <h2 class="section-title">내역 추가</h2>
+                @if (appData.Templates.Count > 0)
+                {
+                    <button class="btn-outline-xs" @onclick="ApplyTemplates">
+                        + 고정내역(@appData.Templates.Count 건) 일괄등록
+                    </button>
+                }
+            </div>
+
+            <div class="receipt-upload-row">
+                <label for="receiptFileInput" class="btn-receipt-scan @(isScanningReceipt ? "disabled" : "")">
+                    📷 영수증 사진으로 자동 입력
+                </label>
+                <input id="receiptFileInput"
+                       type="file"
+                       accept="image/*"
+                       style="display:none"
+                       disabled="@isScanningReceipt"
+                       @onchange="OnReceiptFileSelected" />
+            </div>
+
+            @if (isScanningReceipt)
+            {
+                <div class="ocr-progress-box">
+                    <span class="spinner-dot"></span> @ocrStatusText
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(newItem.ReceiptImageDataUrl))
+            {
+                <div class="receipt-preview-strip">
+                    <img src="@newItem.ReceiptImageDataUrl" alt="영수증 미리보기" class="receipt-thumb-sm" />
+                    <div class="receipt-preview-info">
+                        <span class="receipt-badge-ok">🧾 영수증 첨부됨 (압축 완료)</span>
+                        <span class="receipt-sub-text">아래 내용을 확인한 뒤 등록하기를 누르세요.</span>
+                    </div>
+                    <button type="button" class="btn-ghost-xs" @onclick="RemoveNewReceiptImage">사진 제외</button>
+                </div>
+            }
+
+            <div class="type-toggle">
+                <button class="toggle-btn @(newItem.Type == TransactionType.Expense ? "active-expense" : "")"
+                        @onclick="() => SelectType(TransactionType.Expense)">
+                    지출
+                </button>
+                <button class="toggle-btn @(newItem.Type == TransactionType.Income ? "active-income" : "")"
+                        @onclick="() => SelectType(TransactionType.Income)">
+                    수입
+                </button>
+            </div>
+
+            <div class="form-grid">
+                <input type="date" class="form-control" @bind="newItem.Date" />
+                <select class="form-control" @bind="newItem.Category">
+                    @foreach (var cat in CurrentCategories)
+                    {
+                        <option value="@cat">@cat</option>
+                    }
+                </select>
+            </div>
+
+            <div class="form-grid mt-8">
+                <input type="text" class="form-control" @bind="newItem.Title" placeholder="내용 (예: 점심 식사, 월급)" />
+                <input type="number" inputmode="numeric" class="form-control text-right" @bind="amountInput" placeholder="금액 (원)" />
+            </div>
+
+            @if (newItem.Type == TransactionType.Expense)
+            {
+                <label class="oob-checkbox-row mt-8">
+                    <input type="checkbox"
+                           @bind:get="newItem.IsOutOfBudget"
+                           @bind:set="SetNewOutOfBudget" />
+                    <span>예산 외 지출 <small>(월 예산 차감 제외)</small></span>
+                </label>
+
+                <label class="fixed-checkbox-row mt-6">
+                    <input type="checkbox"
+                           @bind:get="newItem.IsFixedExpense"
+                           @bind:set="SetNewFixedExpense" />
+                    <span>고정지출 <small>(월 예산 차감 제외)</small></span>
+                </label>
+            }
+
+            <button class="btn-submit mt-10" @onclick="AddTransaction">등록하기</button>
+        </section>
+
+        <section class="card">
+            <div class="section-title-row">
+                <h2 class="section-title">@DisplayYearMonth 상세 내역 (@FilteredTransactions.Count 건)</h2>
+                @if (IsFilterActive)
+                {
+                    <button class="btn-ghost-xs" @onclick="ResetFilters">필터 초기화</button>
+                }
+            </div>
+
+            <div class="filter-bar">
+                <select class="form-control filter-select" @bind="filterCategory">
+                    <option value="ALL">전체 카테고리</option>
+                    <option value="IN_BUDGET_ONLY">예산 내 지출만</option>
+                    <option value="OOB_ONLY">예산 외 지출만</option>
+                    <option value="FIXED_ONLY">고정 지출만</option>
+                    @foreach (var cat in FilterCategoryOptions)
+                    {
+                        <option value="@cat">@cat</option>
+                    }
+                </select>
+                <input type="text"
+                       class="form-control filter-input"
+                       @bind="searchKeyword"
+                       @bind:event="oninput"
+                       placeholder="내용 검색..." />
+            </div>
+
+            @if (IsFilterActive)
+            {
+                <div class="filter-summary">
+                    <span>검색 합계</span>
+                    <span>
+                        <strong class="text-expense">지출 @FilteredExpense.ToString("N0")원</strong>
+                        @if (FilteredIncome > 0)
+                        {
+                            <span class="text-income"> · 수입 +@FilteredIncome.ToString("N0")원</span>
+                        }
+                    </span>
+                </div>
+            }
+
+            @if (FilteredTransactions.Count == 0)
+            {
+                <p class="empty-text">@EmptyListText</p>
+            }
+            else
+            {
+                <div class="tx-list">
+                    @foreach (var tx in FilteredTransactions)
+                    {
+                        <div class="tx-item tx-clickable" @onclick="() => StartEditTransaction(tx)">
+                            <div class="tx-left">
+                                <span class="tx-date">@tx.Date.ToString("MM/dd")</span>
+                                <span class="badge @(tx.Type == TransactionType.Income ? "badge-income" : "badge-expense")">
+                                    @tx.Category
+                                </span>
+                                @if (tx.Type == TransactionType.Expense && tx.IsFixedExpense)
+                                {
+                                    <span class="badge badge-fixed">고정</span>
+                                }
+                                else if (tx.Type == TransactionType.Expense && tx.IsOutOfBudget)
+                                {
+                                    <span class="badge badge-oob">예산외</span>
+                                }
+                                <div class="tx-title">@tx.Title</div>
+                                @if (!string.IsNullOrEmpty(tx.ReceiptImageDataUrl))
+                                {
+                                    <span class="receipt-icon" title="영수증 첨부됨">🧾</span>
+                                }
+                            </div>
+                            <div class="tx-right">
+                                <span class="tx-amount @GetAmountColorClass(tx)">
+                                    @FormatSignedAmount(tx)
+                                </span>
+                                <button class="btn-del"
+                                        @onclick="() => DeleteTransaction(tx.Id)"
+                                        @onclick:stopPropagation="true"
+                                        title="삭제">
+                                    ✕
+                                </button>
+                            </div>
+                        </div>
+                    }
+                </div>
+                <p class="tap-hint">항목을 터치하면 내역 수정 및 첨부된 영수증 사진을 볼 수 있습니다.</p>
+            }
+        </section>
+    }
+
+    @if (activeTab == 1)
+    {
+        <section class="card">
+            <h2 class="section-title">월별 수입 · 지출 추이 (최근 6개월)</h2>
+            @if (RecentSummaries.Count == 0)
+            {
+                <p class="empty-text">비교할 월별 데이터가 없습니다.</p>
+            }
+            else
+            {
+                <div class="bar-chart">
+                    @foreach (var s in RecentSummaries.OrderBy(x => x.YearMonth))
+                    {
+                        var incHeight = MaxChartAmount > 0 ? (int)((s.TotalIncome / MaxChartAmount) * 100) : 0;
+                        var expHeight = MaxChartAmount > 0 ? (int)((s.TotalExpense / MaxChartAmount) * 100) : 0;
+                        <div class="bar-col">
+                            <div class="bars-pair">
+                                <div class="bar bar-inc" style="height:@(Math.Max(incHeight, 4))%" title="수입 @s.TotalIncome.ToString("N0")원"></div>
+                                <div class="bar bar-exp" style="height:@(Math.Max(expHeight, 4))%" title="총지출 @s.TotalExpense.ToString("N0")원"></div>
+                            </div>
+                            <span class="bar-label">@s.YearMonth.Substring(5)월</span>
+                        </div>
+                    }
+                </div>
+                <div class="chart-legend">
+                    <span><i class="dot dot-inc"></i> 수입</span>
+                    <span><i class="dot dot-exp"></i> 총지출 (예산내+예산외+고정)</span>
+                </div>
+
+                <div class="summary-card-list mt-12">
+                    @foreach (var s in RecentSummaries)
+                    {
+                        <div class="summary-month-card @(s.YearMonth == SelectedYearMonth ? "summary-month-active" : "")">
+                            <div class="summary-month-header">
+                                <div class="summary-month-title-group">
+                                    <span class="summary-month-title">@s.YearMonth</span>
+                                    @if (s.YearMonth == SelectedYearMonth)
+                                    {
+                                        <span class="badge badge-current-month">선택월</span>
+                                    }
+                                </div>
+                                <span class="summary-unit">단위: 원</span>
+                            </div>
+
+                            <div class="summary-grid">
+                                <div class="summary-cell cell-left">
+                                    <span class="summary-label">수입</span>
+                                    <span class="summary-val text-income">@s.TotalIncome.ToString("N0")</span>
+                                </div>
+                                <div class="summary-cell cell-center">
+                                    <span class="summary-label">예산지출</span>
+                                    <span class="summary-val text-expense">@s.BudgetExpense.ToString("N0")</span>
+                                </div>
+                                <div class="summary-cell cell-right">
+                                    <span class="summary-label">예산잔액</span>
+                                    <span class="summary-val @(s.BudgetAmount <= 0 ? "" : s.RemainingBudget >= 0 ? "text-primary" : "text-danger")">
+                                        @(s.BudgetAmount > 0 ? s.RemainingBudget.ToString("N0") : "-")
+                                    </span>
+                                </div>
+
+                                <div class="summary-cell cell-left">
+                                    <span class="summary-label">예산외</span>
+                                    <span class="summary-val text-oob">@s.OutOfBudgetExpense.ToString("N0")</span>
+                                </div>
+                                <div class="summary-cell cell-center">
+                                    <span class="summary-label">고정지출</span>
+                                    <span class="summary-val text-fixed">@s.FixedExpense.ToString("N0")</span>
+                                </div>
+                                <div class="summary-cell cell-right">
+                                    <span class="summary-label">순수익</span>
+                                    <span class="summary-val @(s.NetAmount >= 0 ? "text-primary" : "text-danger")">
+                                        @s.NetAmount.ToString("N0")
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+
+        <section class="card">
+            <h2 class="section-title">@DisplayYearMonth 카테고리별 전체 지출</h2>
+            @if (CategoryBreakdown.Count == 0)
+            {
+                <p class="empty-text">이번 달 지출 내역이 없습니다.</p>
+            }
+            else
+            {
+                @foreach (var cat in CategoryBreakdown)
+                {
+                    var pct = MonthTotalExpense > 0 ? Math.Round((double)(cat.Total / MonthTotalExpense) * 100, 1) : 0;
+                    <div class="cat-row">
+                        <div class="cat-info">
+                            <span>@cat.Category</span>
+                            <span>@cat.Total.ToString("N0")원 (@pct%)</span>
+                        </div>
+                        <div class="progress-track sm">
+                            <div class="progress-fill bg-primary" style="width:@pct%"></div>
+                        </div>
+                    </div>
+                }
+            }
+        </section>
+    }
+
+    @if (activeTab == 2)
+    {
+        <section class="card">
+            <h2 class="section-title">영수증 이미지 저장 관리</h2>
+            <p class="helper-text">
+                현재 저장된 영수증 사진: <strong>@ReceiptImageCount 장</strong> (약 @FormattedReceiptStorageSize)
+            </p>
+            @if (ReceiptImageCount == 0)
+            {
+                <p class="empty-text" style="padding:8px 0;">저장된 영수증 이미지가 없습니다.</p>
+            }
+            else if (!confirmClearImages)
+            {
+                <button class="btn-danger-outline" @onclick="() => confirmClearImages = true">
+                    🗑️ 저장된 영수증 이미지만 모두 삭제 (가계부 내역 유지)
+                </button>
+            }
+            else
+            {
+                <div class="confirm-box">
+                    <p class="confirm-text">날짜·금액·내역은 그대로 남고 첨부된 영수증 사진(@ReceiptImageCount 장)만 모두 삭제됩니다.</p>
+                    <div class="modal-actions">
+                        <button class="btn-cancel" @onclick="() => confirmClearImages = false">취소</button>
+                        <button class="btn-danger-solid" @onclick="ClearAllImages">영수증 사진 일괄 삭제</button>
+                    </div>
+                </div>
+            }
+        </section>
+
+        <section class="card">
+            <h2 class="section-title">카테고리 목록 및 순서 관리</h2>
+            <p class="helper-text">맨 위 항목이 기본값으로 선택됩니다. ▲▼ 버튼으로 순서를 조정하세요.</p>
+
+            <div class="type-toggle">
+                <button class="toggle-btn @(manageCatType == TransactionType.Expense ? "active-expense" : "")"
+                        @onclick="() => manageCatType = TransactionType.Expense">
+                    지출 카테고리 (@appData.ExpenseCategories.Count)
+                </button>
+                <button class="toggle-btn @(manageCatType == TransactionType.Income ? "active-income" : "")"
+                        @onclick="() => manageCatType = TransactionType.Income">
+                    수입 카테고리 (@appData.IncomeCategories.Count)
+                </button>
+            </div>
+
+            <div class="cat-add-row">
+                <input type="text" class="form-control" @bind="newCategoryName" placeholder="새 카테고리 이름 입력" />
+                <button class="btn-add-cat" @onclick="AddCategory">추가</button>
+            </div>
+
+            <div class="tx-list mt-10">
+                @for (int i = 0; i < ManagedCategories.Count; i++)
+                {
+                    var index = i;
+                    var catName = ManagedCategories[index];
+                    <div class="tx-item">
+                        <div class="tx-left">
+                            <span class="order-num">@(index + 1)</span>
+                            <span class="tx-title">@catName</span>
+                            @if (index == 0)
+                            {
+                                <span class="badge-default">기본</span>
+                            }
+                        </div>
+                        <div class="tx-right">
+                            <button class="btn-order" disabled="@(index == 0)" @onclick="() => MoveCategory(index, -1)" title="위로">▲</button>
+                            <button class="btn-order" disabled="@(index == ManagedCategories.Count - 1)" @onclick="() => MoveCategory(index, 1)" title="아래로">▼</button>
+                            <button class="btn-del" @onclick="() => DeleteCategory(catName)" title="삭제">✕</button>
+                        </div>
+                    </div>
+                }
+            </div>
+        </section>
+
+        <section class="card">
+            <h2 class="section-title">고정 수입 · 지출 템플릿 관리</h2>
+            <p class="helper-text">월급, 월세, 통신비, 구독료 등을 등록해 두고 매달 한 번에 입력할 수 있습니다.</p>
+
+            <div class="form-grid">
+                <select class="form-control" value="@newTemplate.Type" @onchange="OnTemplateTypeChanged">
+                    <option value="@TransactionType.Expense">고정 지출</option>
+                    <option value="@TransactionType.Income">고정 수입</option>
+                </select>
+                <select class="form-control" @bind="newTemplate.Category">
+                    @foreach (var cat in TemplateCategories)
+                    {
+                        <option value="@cat">@cat</option>
+                    }
+                </select>
+            </div>
+            <div class="form-grid mt-8">
+                <input type="text" class="form-control" @bind="newTemplate.Title" placeholder="항목명 (예: 통신비)" />
+                <input type="number" inputmode="numeric" class="form-control text-right" @bind="templateAmountInput" placeholder="금액" />
+            </div>
+            <button class="btn-submit mt-8" @onclick="AddTemplate">템플릿 추가</button>
+
+            @if (appData.Templates.Count > 0)
+            {
+                <div class="tx-list mt-12">
+                    @foreach (var tpl in appData.Templates)
+                    {
+                        <div class="tx-item">
+                            <div class="tx-left">
+                                <span class="badge @(tpl.Type == TransactionType.Income ? "badge-income" : "badge-expense")">@tpl.Category</span>
+                                <span class="tx-title">@tpl.Title</span>
+                            </div>
+                            <div class="tx-right">
+                                <span class="tx-amount">@tpl.Amount.ToString("N0")원</span>
+                                <button class="btn-del" @onclick="() => DeleteTemplate(tpl.Id)">✕</button>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+
+        <section class="card">
+            <h2 class="section-title">데이터 백업 내보내기</h2>
+            <p class="helper-text">아이폰 '파일' 앱(다운로드 폴더)에 즉시 저장됩니다.</p>
+            <div class="btn-group-col">
+                <button class="btn-excel" @onclick="ExportExcel">
+                    📊 엑셀(.xlsx) 내보내기 (전체내역 + 월별요약)
+                </button>
+                <button class="btn-json" @onclick="ExportJson">
+                    💾 JSON 전체 백업 내보내기
+                </button>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2 class="section-title">JSON 백업 복원하기</h2>
+            <p class="helper-text">저장해 둔 `.json` 백업 파일을 선택해 데이터를 복구합니다.</p>
+            <div class="restore-mode">
+                <label><input type="radio" name="rmode" checked="@restoreOverwrite" @onchange="() => restoreOverwrite = true" /> 전체 덮어쓰기</label>
+                <label><input type="radio" name="rmode" checked="@(!restoreOverwrite)" @onchange="() => restoreOverwrite = false" /> 기존 데이터에 병합</label>
+            </div>
+            <InputFile OnChange="HandleJsonImport" accept=".json" class="file-input" />
+        </section>
+    }
+
+    @if (editingItem != null)
+    {
+        <div class="modal-backdrop" @onclick="CancelEditTransaction">
+            <div class="modal-card" @onclick:stopPropagation="true">
+                <div class="modal-header">
+                    <h3 class="modal-title">내역 수정</h3>
+                    <button class="btn-del" @onclick="CancelEditTransaction">✕</button>
+                </div>
+
+                @if (!string.IsNullOrEmpty(editingItem.ReceiptImageDataUrl))
+                {
+                    <div class="modal-receipt-box">
+                        <img src="@editingItem.ReceiptImageDataUrl" alt="첨부된 영수증" class="modal-receipt-img" />
+                        <button type="button" class="btn-ghost-xs mt-8" @onclick="RemoveEditReceiptImage">
+                            이 영수증 사진만 삭제
+                        </button>
+                    </div>
+                }
+
+                <div class="type-toggle">
+                    <button class="toggle-btn @(editingItem.Type == TransactionType.Expense ? "active-expense" : "")"
+                            @onclick="() => SelectEditType(TransactionType.Expense)">
+                        지출
+                    </button>
+                    <button class="toggle-btn @(editingItem.Type == TransactionType.Income ? "active-income" : "")"
+                            @onclick="() => SelectEditType(TransactionType.Income)">
+                        수입
+                    </button>
+                </div>
+
+                <div class="form-grid">
+                    <input type="date" class="form-control" @bind="editingItem.Date" />
+                    <select class="form-control" @bind="editingItem.Category">
+                        @foreach (var cat in EditCategoryOptions)
+                        {
+                            <option value="@cat">@cat</option>
+                        }
+                    </select>
+                </div>
+
+                <div class="form-grid mt-8">
+                    <input type="text" class="form-control" @bind="editingItem.Title" placeholder="내용" />
+                    <input type="number" inputmode="numeric" class="form-control text-right" @bind="editAmountInput" placeholder="금액 (원)" />
+                </div>
+
+                @if (editingItem.Type == TransactionType.Expense)
+                {
+                    <label class="oob-checkbox-row mt-8">
+                        <input type="checkbox"
+                               @bind:get="editingItem.IsOutOfBudget"
+                               @bind:set="SetEditOutOfBudget" />
+                        <span>예산 외 지출 <small>(월 예산 차감 제외)</small></span>
+                    </label>
+
+                    <label class="fixed-checkbox-row mt-6">
+                        <input type="checkbox"
+                               @bind:get="editingItem.IsFixedExpense"
+                               @bind:set="SetEditFixedExpense" />
+                        <span>고정지출 <small>(월 예산 차감 제외)</small></span>
+                    </label>
+                }
+
+                <div class="modal-actions mt-12">
+                    <button class="btn-cancel" @onclick="CancelEditTransaction">취소</button>
+                    <button class="btn-submit" @onclick="SaveEditTransaction">수정 저장</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    <nav class="bottom-nav">
+        <button class="nav-item @(activeTab == 0 ? "active" : "")" @onclick="() => SwitchTab(0)">
+            <span class="nav-icon">📝</span>
+            <span>가계부</span>
+        </button>
+        <button class="nav-item @(activeTab == 1 ? "active" : "")" @onclick="() => SwitchTab(1)">
+            <span class="nav-icon">📈</span>
+            <span>월별 추이</span>
+        </button>
+        <button class="nav-item @(activeTab == 2 ? "active" : "")" @onclick="() => SwitchTab(2)">
+            <span class="nav-icon">⚙️</span>
+            <span>백업/설정</span>
+        </button>
+    </nav>
+</div>
+
+@code {
+    private BudgetAppData appData = new();
+    private DateTime currentMonthDate = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private int activeTab = 0;
+    private string statusMessage = string.Empty;
+
+    private DotNetObjectReference<Home>? dotNetRef;
+    private bool isScanningReceipt = false;
+    private string ocrStatusText = string.Empty;
+    private bool confirmClearImages = false;
+
+    private bool isEditingBudget = false;
+    private decimal editBudgetInput = 0;
+
+    private TransactionItem newItem = new();
+    private decimal? amountInput;
+
+    private string filterCategory = "ALL";
+    private string searchKeyword = string.Empty;
+
+    private TransactionItem? editingItem;
+    private decimal? editAmountInput;
+
+    private TransactionType manageCatType = TransactionType.Expense;
+    private string newCategoryName = string.Empty;
+
+    private RecurringTemplate newTemplate = new();
+    private decimal? templateAmountInput;
+    private bool restoreOverwrite = true;
+
+    private List<string> CurrentCategories => newItem.Type == TransactionType.Expense
+        ? (appData.ExpenseCategories.Count > 0 ? appData.ExpenseCategories : BudgetService.DefaultExpenseCategories)
+        : (appData.IncomeCategories.Count > 0 ? appData.IncomeCategories : BudgetService.DefaultIncomeCategories);
+
+    private List<string> EditCategoryOptions
+    {
+        get
+        {
+            if (editingItem == null) return new List<string>();
+            var baseList = editingItem.Type == TransactionType.Expense
+                ? appData.ExpenseCategories
+                : appData.IncomeCategories;
+            var result = new List<string>(baseList);
+            if (!string.IsNullOrEmpty(editingItem.Category) && !result.Contains(editingItem.Category))
+            {
+                result.Insert(0, editingItem.Category);
+            }
+            return result;
+        }
+    }
+
+    private List<string> FilterCategoryOptions => appData.ExpenseCategories
+        .Union(appData.IncomeCategories)
+        .Union(MonthTransactions.Select(t => t.Category))
+        .Distinct()
+        .ToList();
+
+    private List<string> ManagedCategories => manageCatType == TransactionType.Expense
+        ? appData.ExpenseCategories
+        : appData.IncomeCategories;
+
+    private List<string> TemplateCategories => newTemplate.Type == TransactionType.Expense
+        ? appData.ExpenseCategories
+        : appData.IncomeCategories;
+
+    private string SelectedYearMonth => currentMonthDate.ToString("yyyy-MM");
+    private string DisplayYearMonth => currentMonthDate.ToString("yyyy년 M월");
+
+    private List<TransactionItem> MonthTransactions => appData.Transactions
+        .Where(t => t.YearMonth == SelectedYearMonth)
+        .OrderByDescending(t => t.Date)
+        .ToList();
+
+    private bool IsFilterActive => filterCategory != "ALL" || !string.IsNullOrWhiteSpace(searchKeyword);
+
+    private string EmptyListText => IsFilterActive ? "조건에 맞는 내역이 없습니다." : "등록된 내역이 없습니다.";
+
+    private string ProgressColorClass => UsagePercent > 100 ? "bg-danger" : UsagePercent > 80 ? "bg-warning" : "bg-primary";
+
+    private int ReceiptImageCount => BudgetSvc.GetReceiptImageCount();
+
+    private string FormattedReceiptStorageSize
+    {
+        get
+        {
+            long bytes = BudgetSvc.GetReceiptImageTotalBytes();
+            if (bytes < 1024) return $"{bytes} B";
+            if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+            return $"{bytes / (1024.0 * 1024.0):F2} MB";
+        }
+    }
+
+    private string FormatSignedAmount(TransactionItem tx)
+    {
+        var sign = tx.Type == TransactionType.Income ? "+" : "-";
+        return $"{sign}{tx.Amount:N0}원";
+    }
+
+    private string GetAmountColorClass(TransactionItem tx)
+    {
+        if (tx.Type == TransactionType.Income) return "text-income";
+        if (tx.IsFixedExpense) return "text-fixed";
+        if (tx.IsOutOfBudget) return "text-oob";
+        return "text-expense";
+    }
+
+    private List<TransactionItem> FilteredTransactions
+    {
+        get
+        {
+            IEnumerable<TransactionItem> query = MonthTransactions;
+            if (filterCategory == "IN_BUDGET_ONLY")
+            {
+                query = query.Where(t => t.Type == TransactionType.Expense && !t.IsOutOfBudget && !t.IsFixedExpense);
+            }
+            else if (filterCategory == "OOB_ONLY")
+            {
+                query = query.Where(t => t.Type == TransactionType.Expense && t.IsOutOfBudget);
+            }
+            else if (filterCategory == "FIXED_ONLY")
+            {
+                query = query.Where(t => t.Type == TransactionType.Expense && t.IsFixedExpense);
+            }
+            else if (filterCategory != "ALL")
+            {
+                query = query.Where(t => t.Category == filterCategory);
+            }
+
+            if (!string.IsNullOrWhiteSpace(searchKeyword))
+            {
+                var kw = searchKeyword.Trim();
+                query = query.Where(t =>
+                    (t.Title?.Contains(kw, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (t.Memo?.Contains(kw, StringComparison.OrdinalIgnoreCase) ?? false));
+            }
+            return query.ToList();
+        }
+    }
+
+    private decimal FilteredExpense => FilteredTransactions
+        .Where(t => t.Type == TransactionType.Expense)
+        .Sum(t => t.Amount);
+
+    private decimal FilteredIncome => FilteredTransactions
+        .Where(t => t.Type == TransactionType.Income)
+        .Sum(t => t.Amount);
+
+    private decimal CurrentBudget => BudgetSvc.GetMonthlyBudgetAmount(SelectedYearMonth);
+
+    // 순수 예산 내 지출만 월 예산 및 소진율에서 차감
+    private decimal MonthBudgetExpense => MonthTransactions
+        .Where(t => t.Type == TransactionType.Expense && !t.IsOutOfBudget && !t.IsFixedExpense)
+        .Sum(t => t.Amount);
+
+    // 예산 외 별도 지출 합계
+    private decimal MonthOutOfBudgetExpense => MonthTransactions
+        .Where(t => t.Type == TransactionType.Expense && t.IsOutOfBudget)
+        .Sum(t => t.Amount);
+
+    // 고정지출 합계
+    private decimal MonthFixedExpense => MonthTransactions
+        .Where(t => t.Type == TransactionType.Expense && t.IsFixedExpense)
+        .Sum(t => t.Amount);
+
+    private decimal MonthTotalExpense => MonthBudgetExpense + MonthOutOfBudgetExpense + MonthFixedExpense;
+    private decimal MonthIncome => MonthTransactions.Where(t => t.Type == TransactionType.Income).Sum(t => t.Amount);
+    private decimal RemainingBudget => CurrentBudget - MonthBudgetExpense;
+
+    private double UsagePercent => CurrentBudget > 0
+        ? Math.Round((double)(MonthBudgetExpense / CurrentBudget) * 100, 1)
+        : 0;
+
+    private int RemainingDays
+    {
+        get
+        {
+            var today = DateTime.Today;
+            if (currentMonthDate.Year == today.Year && currentMonthDate.Month == today.Month)
+                return DateTime.DaysInMonth(today.Year, today.Month) - today.Day + 1;
+            if (currentMonthDate > new DateTime(today.Year, today.Month, 1))
+                return DateTime.DaysInMonth(currentMonthDate.Year, currentMonthDate.Month);
+            return 0;
+        }
+    }
+
+    private decimal DailyRecommended => (RemainingBudget > 0 && RemainingDays > 0)
+        ? Math.Floor(RemainingBudget / RemainingDays)
+        : 0;
+
+    private List<MonthlySummaryDto> RecentSummaries => BudgetSvc.GetMonthlySummaries().Take(6).ToList();
+    private decimal MaxChartAmount => RecentSummaries.Count > 0
+        ? RecentSummaries.Max(s => Math.Max(s.TotalIncome, s.TotalExpense))
+        : 0;
+
+    private List<(string Category, decimal Total)> CategoryBreakdown => MonthTransactions
+        .Where(t => t.Type == TransactionType.Expense)
+        .GroupBy(t => t.Category)
+        .Select(g => (Category: g.Key, Total: g.Sum(x => x.Amount)))
+        .OrderByDescending(x => x.Total)
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        dotNetRef = DotNetObjectReference.Create(this);
+        appData = await BudgetSvc.GetDataAsync();
+        SyncDefaultSelections();
+        ResetNewItemDate();
+    }
+
+    private void SwitchTab(int tab)
+    {
+        activeTab = tab;
+        confirmClearImages = false;
+    }
+
+    private void SetNewOutOfBudget(bool value)
+    {
+        newItem.IsOutOfBudget = value;
+        if (value) newItem.IsFixedExpense = false;
+    }
+
+    private void SetNewFixedExpense(bool value)
+    {
+        newItem.IsFixedExpense = value;
+        if (value) newItem.IsOutOfBudget = false;
+    }
+
+    private void SetEditOutOfBudget(bool value)
+    {
+        if (editingItem == null) return;
+        editingItem.IsOutOfBudget = value;
+        if (value) editingItem.IsFixedExpense = false;
+    }
+
+    private void SetEditFixedExpense(bool value)
+    {
+        if (editingItem == null) return;
+        editingItem.IsFixedExpense = value;
+        if (value) editingItem.IsOutOfBudget = false;
+    }
+
+    [JSInvokable]
+    public void UpdateOcrProgress(string message)
+    {
+        ocrStatusText = message;
+        StateHasChanged();
+    }
+
+    private async Task OnReceiptFileSelected(ChangeEventArgs e)
+    {
+        isScanningReceipt = true;
+        ocrStatusText = "사진 불러오는 중...";
+        StateHasChanged();
+
+        try
+        {
+            var response = await JS.InvokeAsync<JsOcrResponse?>(
+                "appHelpers.processReceiptImage",
+                "receiptFileInput",
+                1024,
+                0.72,
+                dotNetRef);
+
+            if (response == null)
+            {
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(response.CompressedDataUrl))
+            {
+                newItem.ReceiptImageDataUrl = response.CompressedDataUrl;
+            }
+
+            if (!string.IsNullOrEmpty(response.Error))
+            {
+                ShowToast($"인식 안내: {response.Error}");
+                return;
+            }
+
+            var parsed = BudgetSvc.ParseReceiptText(response.RawText);
+
+            newItem.Type = TransactionType.Expense;
+            if (!string.IsNullOrEmpty(parsed.Category) && CurrentCategories.Contains(parsed.Category))
+            {
+                newItem.Category = parsed.Category;
+            }
+            if (parsed.Date.HasValue)
+            {
+                newItem.Date = parsed.Date.Value;
+                currentMonthDate = new DateTime(parsed.Date.Value.Year, parsed.Date.Value.Month, 1);
+            }
+            if (!string.IsNullOrWhiteSpace(parsed.Title))
+            {
+                newItem.Title = parsed.Title;
+            }
+            if (parsed.Amount.HasValue && parsed.Amount.Value > 0)
+            {
+                amountInput = parsed.Amount.Value;
+            }
+
+            ShowToast("영수증 내용을 미리 채웠습니다. 확인 후 '등록하기'를 눌러주세요.");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"영수증 처리 실패: {ex.Message}");
+        }
+        finally
+        {
+            isScanningReceipt = false;
+            ocrStatusText = string.Empty;
+            StateHasChanged();
+        }
+    }
+
+    private void RemoveNewReceiptImage()
+    {
+        newItem.ReceiptImageDataUrl = null;
+    }
+
+    private async Task ClearAllImages()
+    {
+        int cleared = await BudgetSvc.ClearAllReceiptImagesAsync();
+        appData = await BudgetSvc.GetDataAsync();
+        confirmClearImages = false;
+        ShowToast($"영수증 사진 {cleared}장이 삭제되었습니다. (가계부 내역은 유지됨)");
+    }
+
+    private void SyncDefaultSelections()
+    {
+        if (!CurrentCategories.Contains(newItem.Category))
+        {
+            newItem.Category = CurrentCategories.FirstOrDefault() ?? "기타";
+        }
+        if (!TemplateCategories.Contains(newTemplate.Category))
+        {
+            newTemplate.Category = TemplateCategories.FirstOrDefault() ?? "기타";
+        }
+    }
+
+    private void ChangeMonth(int offset)
+    {
+        currentMonthDate = currentMonthDate.AddMonths(offset);
+        isEditingBudget = false;
+        ResetFilters();
+        ResetNewItemDate();
+    }
+
+    private void ResetFilters()
+    {
+        filterCategory = "ALL";
+        searchKeyword = string.Empty;
+    }
+
+    private void ResetNewItemDate()
+    {
+        var today = DateTime.Today;
+        newItem.Date = (currentMonthDate.Year == today.Year && currentMonthDate.Month == today.Month)
+            ? today
+            : currentMonthDate;
+    }
+
+    private void SelectType(TransactionType type)
+    {
+        newItem.Type = type;
+        newItem.Category = CurrentCategories.FirstOrDefault() ?? "기타";
+        if (type == TransactionType.Income)
+        {
+            newItem.IsOutOfBudget = false;
+            newItem.IsFixedExpense = false;
+        }
+    }
+
+    private void StartEditTransaction(TransactionItem tx)
+    {
+        editingItem = new TransactionItem
+        {
+            Id = tx.Id,
+            Date = tx.Date,
+            Type = tx.Type,
+            Category = tx.Category,
+            Title = tx.Title,
+            Amount = tx.Amount,
+            Memo = tx.Memo,
+            ReceiptImageDataUrl = tx.ReceiptImageDataUrl,
+            IsOutOfBudget = tx.IsOutOfBudget,
+            IsFixedExpense = tx.IsFixedExpense
+        };
+        editAmountInput = tx.Amount;
+    }
+
+    private void RemoveEditReceiptImage()
+    {
+        if (editingItem != null)
+        {
+            editingItem.ReceiptImageDataUrl = null;
+        }
+    }
+
+    private void SelectEditType(TransactionType type)
+    {
+        if (editingItem == null) return;
+        editingItem.Type = type;
+        if (type == TransactionType.Income)
+        {
+            editingItem.IsOutOfBudget = false;
+            editingItem.IsFixedExpense = false;
+        }
+        var list = type == TransactionType.Expense ? appData.ExpenseCategories : appData.IncomeCategories;
+        if (!list.Contains(editingItem.Category))
+        {
+            editingItem.Category = list.FirstOrDefault() ?? "기타";
+        }
+    }
+
+    private async Task SaveEditTransaction()
+    {
+        if (editingItem == null) return;
+        if (string.IsNullOrWhiteSpace(editingItem.Title) || !editAmountInput.HasValue || editAmountInput.Value <= 0)
+        {
+            ShowToast("내용과 0원보다 큰 금액을 입력해 주세요.");
+            return;
+        }
+
+        editingItem.Amount = editAmountInput.Value;
+        await BudgetSvc.UpdateTransactionAsync(editingItem);
+        appData = await BudgetSvc.GetDataAsync();
+        editingItem = null;
+        editAmountInput = null;
+        ShowToast("내역이 수정되었습니다.");
+    }
+
+    private void CancelEditTransaction()
+    {
+        editingItem = null;
+        editAmountInput = null;
+    }
+
+    private void OnTemplateTypeChanged(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<TransactionType>(e.Value?.ToString(), out var parsed))
+        {
+            newTemplate.Type = parsed;
+            newTemplate.Category = TemplateCategories.FirstOrDefault() ?? "기타";
+        }
+    }
+
+    private async Task AddCategory()
+    {
+        if (string.IsNullOrWhiteSpace(newCategoryName))
+        {
+            ShowToast("추가할 카테고리 이름을 입력해 주세요.");
+            return;
+        }
+        var added = await BudgetSvc.AddCategoryAsync(manageCatType, newCategoryName);
+        if (!added)
+        {
+            ShowToast("이미 등록된 카테고리입니다.");
+            return;
+        }
+        appData = await BudgetSvc.GetDataAsync();
+        newCategoryName = string.Empty;
+        SyncDefaultSelections();
+        ShowToast("카테고리가 추가되었습니다.");
+    }
+
+    private async Task DeleteCategory(string name)
+    {
+        var deleted = await BudgetSvc.DeleteCategoryAsync(manageCatType, name);
+        if (!deleted)
+        {
+            ShowToast("최소 1개 이상의 카테고리는 유지되어야 합니다.");
+            return;
+        }
+        appData = await BudgetSvc.GetDataAsync();
+        SyncDefaultSelections();
+        ShowToast($"'{name}' 카테고리가 삭제되었습니다.");
+    }
+
+    private async Task MoveCategory(int index, int direction)
+    {
+        await BudgetSvc.MoveCategoryAsync(manageCatType, index, direction);
+        appData = await BudgetSvc.GetDataAsync();
+        SyncDefaultSelections();
+    }
+
+    private void StartEditBudget()
+    {
+        editBudgetInput = CurrentBudget;
+        isEditingBudget = true;
+    }
+
+    private async Task SaveBudget()
+    {
+        await BudgetSvc.SetMonthlyBudgetAsync(SelectedYearMonth, editBudgetInput);
+        appData = await BudgetSvc.GetDataAsync();
+        isEditingBudget = false;
+        ShowToast($"{DisplayYearMonth} 예산이 설정되었습니다.");
+    }
+
+    private async Task AddTransaction()
+    {
+        if (string.IsNullOrWhiteSpace(newItem.Title) || !amountInput.HasValue || amountInput.Value <= 0)
+        {
+            ShowToast("내용과 0원보다 큰 금액을 입력해 주세요.");
+            return;
+        }
+
+        newItem.Amount = amountInput.Value;
+        await BudgetSvc.AddTransactionAsync(newItem);
+        appData = await BudgetSvc.GetDataAsync();
+
+        var keepType = newItem.Type;
+        var keepCat = newItem.Category;
+        var keepDate = newItem.Date;
+        newItem = new TransactionItem { Type = keepType, Category = keepCat, Date = keepDate };
+        amountInput = null;
+        ShowToast("내역이 등록되었습니다.");
+    }
+
+    private async Task DeleteTransaction(string id)
+    {
+        await BudgetSvc.DeleteTransactionAsync(id);
+        appData = await BudgetSvc.GetDataAsync();
+        ShowToast("내역이 삭제되었습니다.");
+    }
+
+    private async Task ApplyTemplates()
+    {
+        var count = await BudgetSvc.ApplyTemplatesToMonthAsync(SelectedYearMonth);
+        appData = await BudgetSvc.GetDataAsync();
+        ShowToast($"고정 내역 {count}건이 일괄 등록되었습니다.");
+    }
+
+    private async Task AddTemplate()
+    {
+        if (string.IsNullOrWhiteSpace(newTemplate.Title) || !templateAmountInput.HasValue || templateAmountInput.Value <= 0)
+        {
+            ShowToast("고정 내역 항목명과 금액을 입력해 주세요.");
+            return;
+        }
+        newTemplate.Amount = templateAmountInput.Value;
+        await BudgetSvc.AddTemplateAsync(newTemplate);
+        appData = await BudgetSvc.GetDataAsync();
+        var keepType = newTemplate.Type;
+        var keepCat = newTemplate.Category;
+        newTemplate = new RecurringTemplate { Type = keepType, Category = keepCat };
+        templateAmountInput = null;
+        ShowToast("고정 템플릿이 추가되었습니다.");
+    }
+
+    private async Task DeleteTemplate(string id)
+    {
+        await BudgetSvc.DeleteTemplateAsync(id);
+        appData = await BudgetSvc.GetDataAsync();
+    }
+
+    private async Task ExportExcel()
+    {
+        await BudgetSvc.ExportExcelAsync();
+        ShowToast("엑셀(.xlsx) 백업 파일이 다운로드되었습니다.");
+    }
+
+    private async Task ExportJson()
+    {
+        await BudgetSvc.ExportJsonAsync();
+        ShowToast("JSON 백업 파일이 다운로드되었습니다.");
+    }
+
+    private async Task HandleJsonImport(InputFileChangeEventArgs e)
+    {
+        try
+        {
+            using var stream = e.File.OpenReadStream(maxAllowedSize: 20 * 1024 * 1024);
+            using var reader = new StreamReader(stream);
+            var json = await reader.ReadToEndAsync();
+            var msg = await BudgetSvc.ImportJsonAsync(json, restoreOverwrite);
+            appData = await BudgetSvc.GetDataAsync();
+            SyncDefaultSelections();
+            ShowToast(msg);
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"복원 실패: {ex.Message}");
+        }
+    }
+
+    private void ShowToast(string msg)
+    {
+        statusMessage = msg;
+    }
+
+    public void Dispose()
+    {
+        dotNetRef?.Dispose();
+    }
+}
+
+<style>
+    .app-container {
+        padding: 12px 14px;
+    }
+
+    .top-header {
+        padding: 8px 0 12px;
+    }
+
+    .month-nav {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .current-month-title {
+        font-size: 1.25rem;
+        font-weight: 700;
+        margin: 0;
+    }
+
+    .nav-arrow {
+        background: #fff;
+        border: 1px solid #e5e7eb;
+        border-radius: 10px;
+        padding: 6px 14px;
+        font-size: 0.95rem;
+        cursor: pointer;
+    }
+
+    .toast-banner {
+        background: #1e293b;
+        color: #fff;
+        padding: 10px 14px;
+        border-radius: 10px;
+        font-size: 0.85rem;
+        margin-bottom: 10px;
+        text-align: center;
+    }
+
+    .card {
+        background: #fff;
+        border-radius: 16px;
+        padding: 16px;
+        margin-bottom: 12px;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+    }
+
+    .budget-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 10px;
+    }
+
+        .budget-header .label {
+            font-size: 0.88rem;
+            color: #6b7280;
+            font-weight: 600;
+        }
+
+    .budget-amount-btn {
+        background: #f1f5f9;
+        border: none;
+        border-radius: 8px;
+        padding: 5px 10px;
+        font-weight: 600;
+        color: #334155;
+        cursor: pointer;
+    }
+
+    .budget-edit-row {
+        display: flex;
+        gap: 4px;
+    }
+
+    .input-sm {
+        width: 110px;
+        padding: 4px 8px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 0.9rem;
+    }
+
+    .btn-primary-xs {
+        background: #2563eb;
+        color: #fff;
+        border: none;
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 0.82rem;
+    }
+
+    .btn-ghost-xs {
+        background: #e2e8f0;
+        color: #334155;
+        border: none;
+        border-radius: 6px;
+        padding: 4px 8px;
+        font-size: 0.82rem;
+    }
+
+    .btn-outline-xs {
+        background: #eff6ff;
+        color: #2563eb;
+        border: 1px solid #bfdbfe;
+        border-radius: 8px;
+        padding: 4px 10px;
+        font-size: 0.78rem;
+        font-weight: 600;
+    }
+
+    .remaining-box {
+        margin: 6px 0 12px;
+    }
+
+    .remaining-label {
+        font-size: 0.82rem;
+        color: #6b7280;
+    }
+
+    .remaining-value {
+        font-size: 1.75rem;
+        font-weight: 800;
+        letter-spacing: -0.5px;
+    }
+
+    .daily-guide {
+        font-size: 0.82rem;
+        color: #475569;
+        margin-top: 4px;
+        background: #f8fafc;
+        padding: 6px 10px;
+        border-radius: 8px;
+    }
+
+    .progress-wrap {
+        margin-top: 8px;
+    }
+
+    .progress-track {
+        width: 100%;
+        height: 10px;
+        background: #e5e7eb;
+        border-radius: 99px;
+        overflow: hidden;
+    }
+
+        .progress-track.sm {
+            height: 7px;
+            margin-top: 4px;
+        }
+
+    .progress-fill {
+        height: 100%;
+        border-radius: 99px;
+        transition: width 0.25s ease;
+    }
+
+    .bg-primary {
+        background: #2563eb;
+    }
+
+    .bg-warning {
+        background: #f59e0b;
+    }
+
+    .bg-danger {
+        background: #ef4444;
+    }
+
+    .progress-meta {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.8rem;
+        color: #6b7280;
+        margin-top: 6px;
+    }
+
+    /* 상단 카드 예산 외 지출 & 고정지출 요약 */
+    .extra-summary-list {
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px dashed #e2e8f0;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+    }
+
+    .extra-summary-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 0.8rem;
+        color: #64748b;
+    }
+
+    .text-oob {
+        color: #d97706;
+    }
+
+    .text-fixed {
+        color: #7c3aed;
+        .total-expense-row
+
+    {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        margin-top: 4px;
+        padding-top: 8px;
+        border-top: 1px solid #e2e8f0;
+        font-size: 0.85rem;
+        font-weight: 700;
+        color: #1e293b;
+    }
+
+    /* 총 사용 금액 (위 예산 외 지출/고정지출 줄과 동일한 크기·점선·글꼴) */
+    .total-expense-row {
+        margin-top: 3px;
+        padding-top: 7px;
+        border-top: 1px dashed #e2e8f0;
+        color: #64748b;
+    }
+
+        .total-expense-row strong {
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: #334155;
+            white-space: nowrap;
+        }
+    }
+
+    /* 예산 외 지출 & 고정지출 체크박스 */
+    .oob-checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: #fffbeb;
+        border: 1px solid #fde68a;
+        border-radius: 10px;
+        padding: 9px 12px;
+        font-size: 0.86rem;
+        font-weight: 600;
+        color: #92400e;
+        cursor: pointer;
+    }
+
+        .oob-checkbox-row input[type="checkbox"] {
+            width: 17px;
+            height: 17px;
+            accent-color: #d97706;
+            margin: 0;
+        }
+
+        .oob-checkbox-row small {
+            font-weight: 400;
+            color: #b45309;
+        }
+
+    .fixed-checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: #f5f3ff;
+        border: 1px solid #ddd6fe;
+        border-radius: 10px;
+        padding: 9px 12px;
+        font-size: 0.86rem;
+        font-weight: 600;
+        color: #5b21b6;
+        cursor: pointer;
+    }
+
+        .fixed-checkbox-row input[type="checkbox"] {
+            width: 17px;
+            height: 17px;
+            accent-color: #7c3aed;
+            margin: 0;
+        }
+
+        .fixed-checkbox-row small {
+            font-weight: 400;
+            color: #6d28d9;
+        }
+
+    .section-title-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 10px;
+    }
+
+    .section-title {
+        font-size: 1rem;
+        font-weight: 700;
+        margin: 0 0 10px;
+    }
+
+    .section-title-row .section-title {
+        margin-bottom: 0;
+    }
+
+    .receipt-upload-row {
+        margin-bottom: 10px;
+    }
+
+    .btn-receipt-scan {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px;
+        background: #f0f9ff;
+        border: 1.5px dashed #38bdf8;
+        border-radius: 10px;
+        color: #0284c7;
+        font-weight: 700;
+        font-size: 0.9rem;
+        cursor: pointer;
+    }
+
+        .btn-receipt-scan.disabled {
+            opacity: 0.5;
+            pointer-events: none;
+        }
+
+    .ocr-progress-box {
+        background: #fefce8;
+        border: 1px solid #fde047;
+        color: #854d0e;
+        font-size: 0.82rem;
+        padding: 8px 10px;
+        border-radius: 8px;
+        margin-bottom: 10px;
+        text-align: center;
+    }
+
+    .receipt-preview-strip {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 8px;
+        margin-bottom: 10px;
+    }
+
+    .receipt-thumb-sm {
+        width: 44px;
+        height: 56px;
+        object-fit: cover;
+        border-radius: 6px;
+        border: 1px solid #cbd5e1;
+    }
+
+    .receipt-preview-info {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        overflow: hidden;
+    }
+
+    .receipt-badge-ok {
+        font-size: 0.8rem;
+        font-weight: 700;
+        color: #15803d;
+    }
+
+    .receipt-sub-text {
+        font-size: 0.74rem;
+        color: #64748b;
+    }
+
+    .receipt-icon {
+        font-size: 0.85rem;
+    }
+
+    .type-toggle {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        margin-bottom: 10px;
+    }
+
+    .toggle-btn {
+        padding: 8px;
+        border: 1px solid #e2e8f0;
+        background: #f8fafc;
+        border-radius: 10px;
+        font-weight: 600;
+        color: #64748b;
+    }
+
+    .active-expense {
+        background: #fef2f2;
+        border-color: #fca5a5;
+        color: #dc2626;
+    }
+
+    .active-income {
+        background: #eff6ff;
+        border-color: #93c5fd;
+        color: #2563eb;
+    }
+
+    .form-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 8px;
+    }
+
+    .filter-bar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+        gap: 6px;
+        margin-bottom: 8px;
+    }
+
+    .form-control {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        height: 42px;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        border: 1px solid #d1d5db;
+        border-radius: 10px;
+        font-size: 0.88rem;
+        background-color: #fff;
+        color: #1f2937;
+        -webkit-appearance: none;
+        appearance: none;
+    }
+
+    input[type="date"].form-control {
+        display: flex;
+        align-items: center;
+        padding: 8px 8px;
+        font-size: 0.86rem;
+    }
+
+        input[type="date"].form-control::-webkit-date-and-time-value {
+            text-align: left;
+            margin: 0;
+        }
+
+    select.form-control {
+        padding-right: 26px;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 9px center;
+        background-size: 12px;
+    }
+
+    .filter-select, .filter-input {
+        height: 38px;
+        padding: 6px 10px;
+        font-size: 0.85rem;
+        background-color: #f8fafc;
+    }
+
+    .filter-summary {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        background: #f1f5f9;
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 0.82rem;
+        color: #475569;
+        margin-bottom: 6px;
+    }
+
+    .cat-add-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 72px;
+        gap: 8px;
+    }
+
+    .btn-add-cat {
+        background: #2563eb;
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        font-weight: 700;
+        font-size: 0.9rem;
+    }
+
+    .order-num {
+        font-size: 0.78rem;
+        color: #94a3b8;
+        font-weight: 700;
+        min-width: 18px;
+    }
+
+    .badge-default {
+        font-size: 0.7rem;
+        background: #e0f2fe;
+        color: #0369a1;
+        padding: 2px 6px;
+        border-radius: 6px;
+        font-weight: 700;
+    }
+
+    .btn-order {
+        background: #f1f5f9;
+        border: 1px solid #e2e8f0;
+        border-radius: 6px;
+        padding: 3px 8px;
+        font-size: 0.75rem;
+        color: #334155;
+    }
+
+        .btn-order:disabled {
+            opacity: 0.35;
+        }
+
+    .text-right {
+        text-align: right;
+    }
+
+    .mt-6 {
+        margin-top: 6px;
+    }
+
+    .mt-8 {
+        margin-top: 8px;
+    }
+
+    .mt-10 {
+        margin-top: 10px;
+    }
+
+    .mt-12 {
+        margin-top: 12px;
+    }
+
+    .btn-submit {
+        width: 100%;
+        padding: 11px;
+        background: #2563eb;
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        font-size: 0.95rem;
+        font-weight: 700;
+    }
+
+    .btn-cancel {
+        width: 100%;
+        padding: 11px;
+        background: #e2e8f0;
+        color: #334155;
+        border: none;
+        border-radius: 10px;
+        font-size: 0.95rem;
+        font-weight: 700;
+    }
+
+    .btn-danger-outline {
+        width: 100%;
+        padding: 11px;
+        background: #fef2f2;
+        color: #dc2626;
+        border: 1px solid #fecaca;
+        border-radius: 10px;
+        font-size: 0.88rem;
+        font-weight: 700;
+    }
+
+    .btn-danger-solid {
+        width: 100%;
+        padding: 11px;
+        background: #dc2626;
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        font-size: 0.9rem;
+        font-weight: 700;
+    }
+
+    .confirm-box {
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        border-radius: 10px;
+        padding: 10px;
+    }
+
+    .confirm-text {
+        font-size: 0.82rem;
+        color: #991b1b;
+        margin: 0 0 10px;
+    }
+
+    .tx-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .tx-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 10px 4px;
+        border-bottom: 1px solid #f1f5f9;
+    }
+
+        .tx-item:last-child {
+            border-bottom: none;
+        }
+
+    .tx-clickable {
+        cursor: pointer;
+        border-radius: 8px;
+        transition: background-color 0.15s ease;
+    }
+
+        .tx-clickable:active {
+            background-color: #f1f5f9;
+        }
+
+    .tap-hint {
+        font-size: 0.76rem;
+        color: #94a3b8;
+        text-align: center;
+        margin: 10px 0 0;
+    }
+
+    .tx-left {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        overflow: hidden;
+    }
+
+    .tx-date {
+        font-size: 0.78rem;
+        color: #94a3b8;
+        min-width: 36px;
+    }
+
+    .badge {
+        font-size: 0.72rem;
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    .badge-expense {
+        background: #fee2e2;
+        color: #b91c1c;
+    }
+
+    .badge-income {
+        background: #dbeafe;
+        color: #1d4ed8;
+    }
+
+    .badge-oob {
+        background: #fef3c7;
+        color: #b45309;
+        font-size: 0.68rem;
+        padding: 2px 5px;
+    }
+
+    .badge-fixed {
+        background: #ede9fe;
+        color: #6d28d9;
+        font-size: 0.68rem;
+        padding: 2px 5px;
+    }
+
+    .tx-title {
+        font-size: 0.92rem;
+        font-weight: 500;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .tx-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+    }
+
+    .tx-amount {
+        font-weight: 700;
+        font-size: 0.92rem;
+    }
+
+    .btn-del {
+        background: none;
+        border: none;
+        color: #9ca3af;
+        font-size: 0.95rem;
+        padding: 4px 8px;
+    }
+
+    .text-primary {
+        color: #2563eb;
+    }
+
+    .text-danger {
+        color: #dc2626;
+    }
+
+    .text-income {
+        color: #2563eb;
+    }
+
+    .text-expense {
+        color: #dc2626;
+    }
+
+    .empty-text {
+        text-align: center;
+        color: #9ca3af;
+        font-size: 0.88rem;
+        padding: 18px 0;
+        margin: 0;
+    }
+
+    .modal-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        z-index: 200;
+    }
+
+    .modal-card {
+        width: 100%;
+        max-width: 420px;
+        max-height: 90vh;
+        overflow-y: auto;
+        background: #fff;
+        border-radius: 18px;
+        padding: 18px;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
+    }
+
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 12px;
+    }
+
+    .modal-title {
+        font-size: 1.05rem;
+        font-weight: 700;
+        margin: 0;
+    }
+
+    .modal-actions {
+        display: grid;
+        grid-template-columns: 1fr 1.5fr;
+        gap: 8px;
+    }
+
+    .modal-receipt-box {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 8px;
+        margin-bottom: 12px;
+    }
+
+    .modal-receipt-img {
+        max-width: 100%;
+        max-height: 220px;
+        object-fit: contain;
+        border-radius: 6px;
+    }
+
+    .bar-chart {
+        display: flex;
+        justify-content: space-around;
+        align-items: flex-end;
+        height: 130px;
+        padding: 10px 4px 0;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .bar-col {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        height: 100%;
+        justify-content: flex-end;
+    }
+
+    .bars-pair {
+        display: flex;
+        align-items: flex-end;
+        gap: 4px;
+        height: 100px;
+    }
+
+    .bar {
+        width: 12px;
+        border-radius: 4px 4px 0 0;
+    }
+
+    .bar-inc {
+        background: #3b82f6;
+    }
+
+    .bar-exp {
+        background: #f87171;
+    }
+
+    .bar-label {
+        font-size: 0.75rem;
+        color: #6b7280;
+        margin-top: 6px;
+    }
+
+    .chart-legend {
+        display: flex;
+        justify-content: center;
+        gap: 16px;
+        font-size: 0.78rem;
+        color: #6b7280;
+        margin-top: 8px;
+    }
+
+    .dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        margin-right: 4px;
+    }
+
+    .dot-inc {
+        background: #3b82f6;
+    }
+
+    .dot-exp {
+        background: #f87171;
+    }
+
+    /* 월별 추이 2줄 요약 카드 레이아웃 */
+    /* 월별 추이 2줄 요약 (기존 목록/표 스타일과 통일) */
+    .summary-card-list {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .summary-month-card {
+        padding: 10px 6px;
+        border-bottom: 1px solid #f1f5f9;
+        background: transparent;
+    }
+
+        .summary-month-card:last-child {
+            border-bottom: none;
+        }
+
+    .summary-month-active {
+        background: #f8fafc;
+        border-radius: 8px;
+    }
+
+    .summary-month-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+    }
+
+    .summary-month-title-group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .summary-month-title {
+        font-size: 0.8rem;
+        font-weight: 700;
+        color: #334155;
+    }
+
+    .badge-current-month {
+        font-size: 0.68rem;
+        font-weight: 600;
+        color: #1d4ed8;
+        background: #dbeafe;
+        padding: 2px 6px;
+        border-radius: 6px;
+    }
+
+    .summary-unit {
+        font-size: 0.72rem;
+        color: #94a3b8;
+    }
+
+    .summary-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px 6px;
+        color: #6b7280;
+    }
+
+    .summary-cell {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .cell-left {
+        align-items: flex-start;
+        text-align: left;
+    }
+
+    .cell-center {
+        align-items: center;
+        text-align: center;
+    }
+
+    .cell-right {
+        align-items: flex-end;
+        text-align: right;
+    }
+
+    .summary-label {
+        font-size: 0.72rem;
+        color: #6b7280;
+    }
+
+    .summary-val {
+        font-size: 0.8rem;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    .cat-row {
+        margin-bottom: 10px;
+    }
+
+    .cat-info {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.85rem;
+    }
+
+    .helper-text {
+        font-size: 0.82rem;
+        color: #6b7280;
+        margin: 0 0 10px;
+    }
+
+    .btn-group-col {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .btn-excel {
+        padding: 12px;
+        background: #15803d;
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        font-weight: 700;
+        font-size: 0.9rem;
+    }
+
+    .btn-json {
+        padding: 12px;
+        background: #334155;
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        font-weight: 700;
+        font-size: 0.9rem;
+    }
+
+    .restore-mode {
+        display: flex;
+        gap: 16px;
+        font-size: 0.85rem;
+        margin-bottom: 10px;
+    }
+
+    .file-input {
+        font-size: 0.85rem;
+    }
+
+    .bottom-nav {
+        position: fixed;
+        bottom: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 100%;
+        max-width: 480px;
+        background: #fff;
+        border-top: 1px solid #e5e7eb;
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+        z-index: 100;
+    }
+
+    .nav-item {
+        background: none;
+        border: none;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        font-size: 0.75rem;
+        color: #6b7280;
+    }
+
+        .nav-item.active {
+            color: #2563eb;
+            font-weight: 700;
+        }
+
+    .nav-icon {
+        font-size: 1.15rem;
+    }
+</style>
