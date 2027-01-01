@@ -45,14 +45,20 @@ public class BudgetService
                 }
             }
 
-            EnsureDefaultCategories();
+            EnsureDefaults();
             _isLoaded = true;
         }
         return _data;
     }
 
-    private void EnsureDefaultCategories()
+    private void EnsureDefaults()
     {
+        _data.Transactions ??= new List<TransactionItem>();
+        _data.MonthlyBudgets ??= new List<MonthlyBudgetSetting>();
+        _data.Templates ??= new List<RecurringTemplate>();
+        _data.PeriodSettings ??= new BudgetPeriodSettings();
+        _data.PeriodSettings.PaydayDay = Math.Clamp(_data.PeriodSettings.PaydayDay, 1, 31);
+
         if (_data.ExpenseCategories == null || _data.ExpenseCategories.Count == 0)
         {
             _data.ExpenseCategories = new List<string>(DefaultExpenseCategories);
@@ -65,8 +71,96 @@ public class BudgetService
 
     public async Task SaveDataAsync()
     {
+        EnsureDefaults();
         var json = JsonSerializer.Serialize(_data);
         await _js.InvokeVoidAsync("appHelpers.saveToLocalStorage", StorageKey, json);
+    }
+
+    public BudgetPeriodSettings GetPeriodSettings()
+    {
+        EnsureDefaults();
+        return _data.PeriodSettings;
+    }
+
+    public async Task SavePeriodSettingsAsync(BudgetPeriodSettings settings)
+    {
+        await GetDataAsync();
+        _data.PeriodSettings = new BudgetPeriodSettings
+        {
+            Mode = settings.Mode,
+            PaydayDay = Math.Clamp(settings.PaydayDay, 1, 31),
+            ExcludeNextPayday = settings.ExcludeNextPayday
+        };
+        await SaveDataAsync();
+    }
+
+    public BudgetPeriodRange GetPeriodRange(DateTime anchorDate, BudgetPeriodSettings? settings = null)
+    {
+        settings ??= GetPeriodSettings();
+        var d = anchorDate.Date;
+
+        if (settings.Mode == BudgetPeriodMode.CalendarMonth)
+        {
+            var start = new DateTime(d.Year, d.Month, 1);
+            var end = start.AddMonths(1).AddDays(-1);
+            return new BudgetPeriodRange
+            {
+                PeriodKey = start.ToString("yyyy-MM"),
+                Label = $"{start:yyyy}년 {start:M}월",
+                ShortLabel = $"{start:MM}월",
+                StartDate = start,
+                EndDate = end
+            };
+        }
+
+        int day = Math.Clamp(settings.PaydayDay, 1, 31);
+        var thisMonthPayday = CreateClampedDate(d.Year, d.Month, day);
+
+        DateTime startDate;
+        DateTime nextPayday;
+
+        if (d >= thisMonthPayday)
+        {
+            startDate = thisMonthPayday;
+            var nextMonth = startDate.AddMonths(1);
+            nextPayday = CreateClampedDate(nextMonth.Year, nextMonth.Month, day);
+        }
+        else
+        {
+            var prevMonth = d.AddMonths(-1);
+            startDate = CreateClampedDate(prevMonth.Year, prevMonth.Month, day);
+            nextPayday = thisMonthPayday;
+        }
+
+        var endDate = settings.ExcludeNextPayday ? nextPayday.AddDays(-1) : nextPayday;
+
+        return new BudgetPeriodRange
+        {
+            PeriodKey = startDate.ToString("yyyy-MM-dd"),
+            Label = $"{startDate:yyyy.MM.dd} ~ {endDate:yyyy.MM.dd}",
+            ShortLabel = $"{startDate:M/d}~{endDate:M/d}",
+            StartDate = startDate,
+            EndDate = endDate
+        };
+    }
+
+    public DateTime ShiftPeriodAnchor(BudgetPeriodRange current, int offset, BudgetPeriodSettings? settings = null)
+    {
+        settings ??= GetPeriodSettings();
+        if (settings.Mode == BudgetPeriodMode.CalendarMonth)
+        {
+            return new DateTime(current.StartDate.Year, current.StartDate.Month, 1).AddMonths(offset);
+        }
+
+        int day = Math.Clamp(settings.PaydayDay, 1, 31);
+        var shiftedMonth = current.StartDate.AddMonths(offset);
+        return CreateClampedDate(shiftedMonth.Year, shiftedMonth.Month, day);
+    }
+
+    private static DateTime CreateClampedDate(int year, int month, int day)
+    {
+        int clamped = Math.Min(day, DateTime.DaysInMonth(year, month));
+        return new DateTime(year, month, clamped);
     }
 
     public async Task<bool> AddCategoryAsync(TransactionType type, string categoryName)
@@ -367,6 +461,46 @@ public class BudgetService
         return _data.ExpenseCategories.FirstOrDefault() ?? "식비";
     }
 
+    public async Task SetPeriodBudgetAsync(BudgetPeriodRange period, decimal amount)
+    {
+        await GetDataAsync();
+        var keysToMatch = new HashSet<string> { period.PeriodKey };
+        if (GetPeriodSettings().Mode == BudgetPeriodMode.CalendarMonth)
+        {
+            keysToMatch.Add(period.StartDate.ToString("yyyy-MM"));
+        }
+
+        var existing = _data.MonthlyBudgets.FirstOrDefault(b => keysToMatch.Contains(b.YearMonth));
+        if (existing != null)
+        {
+            existing.YearMonth = period.PeriodKey;
+            existing.BudgetAmount = amount;
+        }
+        else
+        {
+            _data.MonthlyBudgets.Add(new MonthlyBudgetSetting
+            {
+                YearMonth = period.PeriodKey,
+                BudgetAmount = amount
+            });
+        }
+        await SaveDataAsync();
+    }
+
+    public decimal GetPeriodBudgetAmount(BudgetPeriodRange period)
+    {
+        var direct = _data.MonthlyBudgets.FirstOrDefault(b => b.YearMonth == period.PeriodKey);
+        if (direct != null) return direct.BudgetAmount;
+
+        if (GetPeriodSettings().Mode == BudgetPeriodMode.CalendarMonth)
+        {
+            var ym = period.StartDate.ToString("yyyy-MM");
+            return _data.MonthlyBudgets.FirstOrDefault(b => b.YearMonth == ym)?.BudgetAmount ?? 0m;
+        }
+
+        return 0m;
+    }
+
     public async Task SetMonthlyBudgetAsync(string yearMonth, decimal amount)
     {
         await GetDataAsync();
@@ -405,14 +539,12 @@ public class BudgetService
         await SaveDataAsync();
     }
 
-    public async Task<int> ApplyTemplatesToMonthAsync(string yearMonth)
+    public async Task<int> ApplyTemplatesToPeriodAsync(BudgetPeriodRange period)
     {
         await GetDataAsync();
         if (_data.Templates.Count == 0) return 0;
 
-        var parts = yearMonth.Split('-');
-        var targetDate = new DateTime(int.Parse(parts[0]), int.Parse(parts[1]), 1);
-
+        var targetDate = period.StartDate;
         foreach (var tpl in _data.Templates)
         {
             _data.Transactions.Add(new TransactionItem
@@ -431,6 +563,57 @@ public class BudgetService
         return _data.Templates.Count;
     }
 
+    public MonthlySummaryDto BuildPeriodSummary(BudgetPeriodRange period)
+    {
+        var items = _data.Transactions.Where(t => period.Contains(t.Date)).ToList();
+        return new MonthlySummaryDto
+        {
+            PeriodKey = period.PeriodKey,
+            YearMonth = period.PeriodKey,
+            Label = period.Label,
+            ShortLabel = period.ShortLabel,
+            StartDate = period.StartDate,
+            EndDate = period.EndDate,
+            TotalIncome = items.Where(t => t.Type == TransactionType.Income).Sum(t => t.Amount),
+            BudgetExpense = items.Where(t => t.Type == TransactionType.Expense && !t.IsOutOfBudget && !t.IsFixedExpense).Sum(t => t.Amount),
+            OutOfBudgetExpense = items.Where(t => t.Type == TransactionType.Expense && t.IsOutOfBudget).Sum(t => t.Amount),
+            FixedExpense = items.Where(t => t.Type == TransactionType.Expense && t.IsFixedExpense).Sum(t => t.Amount),
+            BudgetAmount = GetPeriodBudgetAmount(period)
+        };
+    }
+
+    public List<MonthlySummaryDto> GetRecentPeriodSummaries(BudgetPeriodRange currentPeriod, int count = 6)
+    {
+        var settings = GetPeriodSettings();
+        var periodMap = new Dictionary<string, BudgetPeriodRange>();
+
+        // 현재 선택된 기간은 항상 포함
+        periodMap[currentPeriod.PeriodKey] = currentPeriod;
+
+        // 입력된 거래가 있는 기간만 수집
+        foreach (var tx in _data.Transactions)
+        {
+            var range = GetPeriodRange(tx.Date, settings);
+            periodMap.TryAdd(range.PeriodKey, range);
+        }
+
+        // 예산이 설정된 기간도 포함 (단, 0원 예산만 있는 항목을 빼고 싶으면 .Where(b => b.BudgetAmount > 0) 추가)
+        foreach (var budget in _data.MonthlyBudgets.Where(b => b.BudgetAmount > 0))
+        {
+            if (DateTime.TryParse(budget.YearMonth, out var parsedDate))
+            {
+                var range = GetPeriodRange(parsedDate, settings);
+                periodMap.TryAdd(range.PeriodKey, range);
+            }
+        }
+
+        return periodMap.Values
+            .OrderByDescending(p => p.StartDate)
+            .Take(count)
+            .Select(BuildPeriodSummary)
+            .ToList();
+    }
+
     public List<MonthlySummaryDto> GetMonthlySummaries()
     {
         var allMonths = _data.Transactions.Select(t => t.YearMonth)
@@ -445,7 +628,10 @@ public class BudgetService
             var monthItems = _data.Transactions.Where(t => t.YearMonth == ym).ToList();
             result.Add(new MonthlySummaryDto
             {
+                PeriodKey = ym,
                 YearMonth = ym,
+                Label = ym,
+                ShortLabel = ym.Length >= 7 ? ym[5..] + "월" : ym,
                 TotalIncome = monthItems.Where(t => t.Type == TransactionType.Income).Sum(t => t.Amount),
                 BudgetExpense = monthItems.Where(t => t.Type == TransactionType.Expense && !t.IsOutOfBudget && !t.IsFixedExpense).Sum(t => t.Amount),
                 OutOfBudgetExpense = monthItems.Where(t => t.Type == TransactionType.Expense && t.IsOutOfBudget).Sum(t => t.Amount),
@@ -459,20 +645,26 @@ public class BudgetService
     public async Task ExportExcelAsync()
     {
         await GetDataAsync();
+        var settings = GetPeriodSettings();
 
         var detailRows = _data.Transactions
             .OrderByDescending(t => t.Date)
-            .Select(t => new
+            .Select(t =>
             {
-                날짜 = t.Date.ToString("yyyy-MM-dd"),
-                년월 = t.YearMonth,
-                구분 = t.Type == TransactionType.Income ? "수입" : "지출",
-                예산구분 = t.Type == TransactionType.Income ? "-" : (t.IsFixedExpense ? "고정지출" : (t.IsOutOfBudget ? "예산외" : "예산내")),
-                카테고리 = t.Category,
-                내역 = t.Title,
-                금액 = t.Amount,
-                영수증첨부 = !string.IsNullOrEmpty(t.ReceiptImageDataUrl) ? "O" : "",
-                메모 = t.Memo
+                var period = GetPeriodRange(t.Date, settings);
+                return new
+                {
+                    날짜 = t.Date.ToString("yyyy-MM-dd"),
+                    정산주기 = period.Label,
+                    년월 = t.YearMonth,
+                    구분 = t.Type == TransactionType.Income ? "수입" : "지출",
+                    예산구분 = t.Type == TransactionType.Income ? "-" : (t.IsFixedExpense ? "고정지출" : (t.IsOutOfBudget ? "예산외" : "예산내")),
+                    카테고리 = t.Category,
+                    내역 = t.Title,
+                    금액 = t.Amount,
+                    영수증첨부 = !string.IsNullOrEmpty(t.ReceiptImageDataUrl) ? "O" : "",
+                    메모 = t.Memo
+                };
             }).ToList();
 
         var summaryRows = GetMonthlySummaries()
@@ -536,7 +728,7 @@ public class BudgetService
         if (overwrite)
         {
             _data = imported;
-            EnsureDefaultCategories();
+            EnsureDefaults();
         }
         else
         {

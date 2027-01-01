@@ -6,6 +6,48 @@ public enum TransactionType
     Income   // 수입
 }
 
+public enum BudgetPeriodMode
+{
+    CalendarMonth = 0, // 1일 ~ 말일 (기존 방식)
+    PaydayCycle = 1    // 급여일 기준 주기 (예: 12/25 ~ 1/24)
+}
+
+public class BudgetPeriodSettings
+{
+    public BudgetPeriodMode Mode { get; set; } = BudgetPeriodMode.CalendarMonth;
+
+    /// <summary>급여일(1~31). 2월 등 짧은 달은 말일로 자동 보정됩니다.</summary>
+    public int PaydayDay { get; set; } = 25;
+
+    /// <summary>true: 다음 급여일 전날까지(12/25~1/24), false: 당일까지(12/25~1/25)</summary>
+    public bool ExcludeNextPayday { get; set; } = true;
+}
+
+public class BudgetPeriodRange
+{
+    public string PeriodKey { get; set; } = string.Empty;
+    public string Label { get; set; } = string.Empty;
+    public string ShortLabel { get; set; } = string.Empty;
+    public DateTime StartDate { get; set; }
+    public DateTime EndDate { get; set; }
+
+    public int TotalDays => (EndDate.Date - StartDate.Date).Days + 1;
+
+    public bool Contains(DateTime date)
+    {
+        var d = date.Date;
+        return d >= StartDate.Date && d <= EndDate.Date;
+    }
+
+    public int RemainingDaysFrom(DateTime today)
+    {
+        var t = today.Date;
+        if (t > EndDate.Date) return 0;
+        if (t < StartDate.Date) return TotalDays;
+        return (EndDate.Date - t).Days + 1;
+    }
+}
+
 public class TransactionItem
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -44,11 +86,17 @@ public class BudgetAppData
     public List<RecurringTemplate> Templates { get; set; } = new();
     public List<string> ExpenseCategories { get; set; } = new();
     public List<string> IncomeCategories { get; set; } = new();
+    public BudgetPeriodSettings PeriodSettings { get; set; } = new();
 }
 
 public class MonthlySummaryDto
 {
+    public string PeriodKey { get; set; } = string.Empty;
     public string YearMonth { get; set; } = string.Empty;
+    public string Label { get; set; } = string.Empty;
+    public string ShortLabel { get; set; } = string.Empty;
+    public DateTime StartDate { get; set; }
+    public DateTime EndDate { get; set; }
     public decimal TotalIncome { get; set; }
     public decimal BudgetExpense { get; set; }
     public decimal OutOfBudgetExpense { get; set; }

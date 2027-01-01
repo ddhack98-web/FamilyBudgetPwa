@@ -8,9 +8,15 @@
 <div class="app-container">
     <header class="top-header">
         <div class="month-nav">
-            <button class="nav-arrow" @onclick="() => ChangeMonth(-1)">◀</button>
-            <h1 class="current-month-title">@DisplayYearMonth</h1>
-            <button class="nav-arrow" @onclick="() => ChangeMonth(1)">▶</button>
+            <button class="nav-arrow" @onclick="() => ChangePeriod(-1)">◀</button>
+            <div class="period-title-wrap">
+                <h1 class="current-month-title">@DisplayPeriodTitle</h1>
+                @if (IsPaydayMode)
+                {
+                    <div class="period-sub-caption">급여일 @(PeriodSettings.PaydayDay)일 기준 · 총 @CurrentPeriod.TotalDays 일</div>
+                }
+            </div>
+            <button class="nav-arrow" @onclick="() => ChangePeriod(1)">▶</button>
         </div>
     </header>
 
@@ -23,7 +29,7 @@
 
     <section class="card budget-card">
         <div class="budget-header">
-            <span class="label">이번 달 예산</span>
+            <span class="label">이번 기간 예산</span>
             @if (isEditingBudget)
             {
                 <div class="budget-edit-row">
@@ -58,21 +64,21 @@
                 <div class="progress-fill @ProgressColorClass" style="width: @(Math.Min(UsagePercent, 100))%"></div>
             </div>
             <div class="progress-meta">
-                <span>예산지출 @MonthBudgetExpense.ToString("N0")원 (@UsagePercent%)</span>
-                <span class="text-income">수입 +@MonthIncome.ToString("N0")원</span>
+                <span>예산지출 @PeriodBudgetExpense.ToString("N0")원 (@UsagePercent%)</span>
+                <span class="text-income">수입 +@PeriodIncome.ToString("N0")원</span>
             </div>
             <div class="extra-summary-list">
                 <div class="extra-summary-row">
                     <span>예산 외 지출 (예산 차감 제외)</span>
-                    <strong class="@(MonthOutOfBudgetExpense > 0 ? "text-oob" : "")">@MonthOutOfBudgetExpense.ToString("N0")원</strong>
+                    <strong class="@(PeriodOutOfBudgetExpense > 0 ? "text-oob" : "")">@PeriodOutOfBudgetExpense.ToString("N0")원</strong>
                 </div>
                 <div class="extra-summary-row">
                     <span>고정지출 (예산 차감 제외)</span>
-                    <strong class="@(MonthFixedExpense > 0 ? "text-fixed" : "")">@MonthFixedExpense.ToString("N0")원</strong>
+                    <strong class="@(PeriodFixedExpense > 0 ? "text-fixed" : "")">@PeriodFixedExpense.ToString("N0")원</strong>
                 </div>
                 <div class="extra-summary-row total-expense-row">
                     <span>총 사용 금액 (예산+예산외+고정)</span>
-                    <strong>@MonthTotalExpense.ToString("N0")원</strong>
+                    <strong>@PeriodTotalExpense.ToString("N0")원</strong>
                 </div>
             </div>
         </div>
@@ -154,14 +160,14 @@
                     <input type="checkbox"
                            @bind:get="newItem.IsOutOfBudget"
                            @bind:set="SetNewOutOfBudget" />
-                    <span>예산 외 지출 <small>(월 예산 차감 제외)</small></span>
+                    <span>예산 외 지출 <small>(예산 차감 제외)</small></span>
                 </label>
 
                 <label class="fixed-checkbox-row mt-6">
                     <input type="checkbox"
                            @bind:get="newItem.IsFixedExpense"
                            @bind:set="SetNewFixedExpense" />
-                    <span>고정지출 <small>(월 예산 차감 제외)</small></span>
+                    <span>고정지출 <small>(예산 차감 제외)</small></span>
                 </label>
             }
 
@@ -170,7 +176,7 @@
 
         <section class="card">
             <div class="section-title-row">
-                <h2 class="section-title">@DisplayYearMonth 상세 내역 (@FilteredTransactions.Count 건)</h2>
+                <h2 class="section-title">@DisplayPeriodTitle 상세 내역 (@FilteredTransactions.Count 건)</h2>
                 @if (IsFilterActive)
                 {
                     <button class="btn-ghost-xs" @onclick="ResetFilters">필터 초기화</button>
@@ -260,15 +266,15 @@
     @if (activeTab == 1)
     {
         <section class="card">
-            <h2 class="section-title">월별 수입 · 지출 추이 (최근 6개월)</h2>
+            <h2 class="section-title">@(IsPaydayMode ? "기간별 수입 · 지출 추이 (입력된 주기)" : "월별 수입 · 지출 추이 (입력된 월)")</h2>
             @if (RecentSummaries.Count == 0)
             {
-                <p class="empty-text">비교할 월별 데이터가 없습니다.</p>
+                <p class="empty-text">비교할 데이터가 없습니다.</p>
             }
             else
             {
                 <div class="bar-chart">
-                    @foreach (var s in RecentSummaries.OrderBy(x => x.YearMonth))
+                    @foreach (var s in RecentSummaries.OrderBy(x => x.StartDate))
                     {
                         var incHeight = MaxChartAmount > 0 ? (int)((s.TotalIncome / MaxChartAmount) * 100) : 0;
                         var expHeight = MaxChartAmount > 0 ? (int)((s.TotalExpense / MaxChartAmount) * 100) : 0;
@@ -277,7 +283,7 @@
                                 <div class="bar bar-inc" style="height:@(Math.Max(incHeight, 4))%" title="수입 @s.TotalIncome.ToString("N0")원"></div>
                                 <div class="bar bar-exp" style="height:@(Math.Max(expHeight, 4))%" title="총지출 @s.TotalExpense.ToString("N0")원"></div>
                             </div>
-                            <span class="bar-label">@s.YearMonth.Substring(5)월</span>
+                            <span class="bar-label">@s.ShortLabel</span>
                         </div>
                     }
                 </div>
@@ -289,13 +295,13 @@
                 <div class="summary-card-list mt-12">
                     @foreach (var s in RecentSummaries)
                     {
-                        <div class="summary-month-card @(s.YearMonth == SelectedYearMonth ? "summary-month-active" : "")">
+                        <div class="summary-month-card @(s.PeriodKey == CurrentPeriod.PeriodKey ? "summary-month-active" : "")">
                             <div class="summary-month-header">
                                 <div class="summary-month-title-group">
-                                    <span class="summary-month-title">@s.YearMonth</span>
-                                    @if (s.YearMonth == SelectedYearMonth)
+                                    <span class="summary-month-title">@s.Label</span>
+                                    @if (s.PeriodKey == CurrentPeriod.PeriodKey)
                                     {
-                                        <span class="badge badge-current-month">선택월</span>
+                                        <span class="badge badge-current-month">선택기간</span>
                                     }
                                 </div>
                                 <span class="summary-unit">단위: 원</span>
@@ -339,16 +345,16 @@
         </section>
 
         <section class="card">
-            <h2 class="section-title">@DisplayYearMonth 카테고리별 전체 지출</h2>
+            <h2 class="section-title">@DisplayPeriodTitle 카테고리별 전체 지출</h2>
             @if (CategoryBreakdown.Count == 0)
             {
-                <p class="empty-text">이번 달 지출 내역이 없습니다.</p>
+                <p class="empty-text">이번 기간 지출 내역이 없습니다.</p>
             }
             else
             {
                 @foreach (var cat in CategoryBreakdown)
                 {
-                    var pct = MonthTotalExpense > 0 ? Math.Round((double)(cat.Total / MonthTotalExpense) * 100, 1) : 0;
+                    var pct = PeriodTotalExpense > 0 ? Math.Round((double)(cat.Total / PeriodTotalExpense) * 100, 1) : 0;
                     <div class="cat-row">
                         <div class="cat-info">
                             <span>@cat.Category</span>
@@ -365,6 +371,46 @@
 
     @if (activeTab == 2)
     {
+        <section class="card">
+            <h2 class="section-title">정산 기간 (급여일 주기) 설정</h2>
+            <p class="helper-text">
+                1일~말일 대신 12/25~1/24처럼 급여일 기준으로 집계할 수 있습니다.
+            </p>
+
+            <div class="type-toggle">
+                <button class="toggle-btn @(periodModeDraft == BudgetPeriodMode.CalendarMonth ? "active-income" : "")"
+                        @onclick="() => periodModeDraft = BudgetPeriodMode.CalendarMonth">
+                    달력 월 (1일~말일)
+                </button>
+                <button class="toggle-btn @(periodModeDraft == BudgetPeriodMode.PaydayCycle ? "active-income" : "")"
+                        @onclick="() => periodModeDraft = BudgetPeriodMode.PaydayCycle">
+                    급여일 주기
+                </button>
+            </div>
+
+            @if (periodModeDraft == BudgetPeriodMode.PaydayCycle)
+            {
+                <div class="form-grid">
+                    <div>
+                        <label class="field-caption">급여일 (1~31)</label>
+                        <input type="number" min="1" max="31" class="form-control" @bind="paydayDayDraft" />
+                    </div>
+                    <div>
+                        <label class="field-caption">종료일 기준</label>
+                        <select class="form-control" @bind="excludeNextPaydayDraft">
+                            <option value="true">다음 급여일 전날까지 (권장)</option>
+                            <option value="false">다음 급여일 당일까지</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="period-preview-box mt-8">
+                    적용 예시: <strong>@PreviewPeriod.Label</strong>
+                </div>
+            }
+
+            <button class="btn-submit mt-10" @onclick="SavePeriodSettings">정산 기간 저장</button>
+        </section>
+
         <section class="card">
             <h2 class="section-title">영수증 이미지 저장 관리</h2>
             <p class="helper-text">
@@ -553,14 +599,14 @@
                         <input type="checkbox"
                                @bind:get="editingItem.IsOutOfBudget"
                                @bind:set="SetEditOutOfBudget" />
-                        <span>예산 외 지출 <small>(월 예산 차감 제외)</small></span>
+                        <span>예산 외 지출 <small>(예산 차감 제외)</small></span>
                     </label>
 
                     <label class="fixed-checkbox-row mt-6">
                         <input type="checkbox"
                                @bind:get="editingItem.IsFixedExpense"
                                @bind:set="SetEditFixedExpense" />
-                        <span>고정지출 <small>(월 예산 차감 제외)</small></span>
+                        <span>고정지출 <small>(예산 차감 제외)</small></span>
                     </label>
                 }
 
@@ -590,7 +636,8 @@
 
 @code {
     private BudgetAppData appData = new();
-    private DateTime currentMonthDate = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private DateTime currentAnchorDate = DateTime.Today;
+    private BudgetPeriodRange CurrentPeriod = new();
     private int activeTab = 0;
     private string statusMessage = string.Empty;
 
@@ -601,6 +648,10 @@
 
     private bool isEditingBudget = false;
     private decimal editBudgetInput = 0;
+
+    private BudgetPeriodMode periodModeDraft = BudgetPeriodMode.CalendarMonth;
+    private int paydayDayDraft = 25;
+    private string excludeNextPaydayDraft = "true";
 
     private TransactionItem newItem = new();
     private decimal? amountInput;
@@ -617,6 +668,17 @@
     private RecurringTemplate newTemplate = new();
     private decimal? templateAmountInput;
     private bool restoreOverwrite = true;
+
+    private BudgetPeriodSettings PeriodSettings => appData.PeriodSettings ?? new BudgetPeriodSettings();
+    private bool IsPaydayMode => PeriodSettings.Mode == BudgetPeriodMode.PaydayCycle;
+    private string DisplayPeriodTitle => CurrentPeriod.Label;
+
+    private BudgetPeriodRange PreviewPeriod => BudgetSvc.GetPeriodRange(currentAnchorDate, new BudgetPeriodSettings
+    {
+        Mode = periodModeDraft,
+        PaydayDay = Math.Clamp(paydayDayDraft, 1, 31),
+        ExcludeNextPayday = excludeNextPaydayDraft == "true"
+    });
 
     private List<string> CurrentCategories => newItem.Type == TransactionType.Expense
         ? (appData.ExpenseCategories.Count > 0 ? appData.ExpenseCategories : BudgetService.DefaultExpenseCategories)
@@ -641,7 +703,7 @@
 
     private List<string> FilterCategoryOptions => appData.ExpenseCategories
         .Union(appData.IncomeCategories)
-        .Union(MonthTransactions.Select(t => t.Category))
+        .Union(PeriodTransactions.Select(t => t.Category))
         .Distinct()
         .ToList();
 
@@ -653,11 +715,8 @@
         ? appData.ExpenseCategories
         : appData.IncomeCategories;
 
-    private string SelectedYearMonth => currentMonthDate.ToString("yyyy-MM");
-    private string DisplayYearMonth => currentMonthDate.ToString("yyyy년 M월");
-
-    private List<TransactionItem> MonthTransactions => appData.Transactions
-        .Where(t => t.YearMonth == SelectedYearMonth)
+    private List<TransactionItem> PeriodTransactions => appData.Transactions
+        .Where(t => CurrentPeriod.Contains(t.Date))
         .OrderByDescending(t => t.Date)
         .ToList();
 
@@ -698,7 +757,7 @@
     {
         get
         {
-            IEnumerable<TransactionItem> query = MonthTransactions;
+            IEnumerable<TransactionItem> query = PeriodTransactions;
             if (filterCategory == "IN_BUDGET_ONLY")
             {
                 query = query.Where(t => t.Type == TransactionType.Expense && !t.IsOutOfBudget && !t.IsFixedExpense);
@@ -735,54 +794,40 @@
         .Where(t => t.Type == TransactionType.Income)
         .Sum(t => t.Amount);
 
-    private decimal CurrentBudget => BudgetSvc.GetMonthlyBudgetAmount(SelectedYearMonth);
+    private decimal CurrentBudget => BudgetSvc.GetPeriodBudgetAmount(CurrentPeriod);
 
-    // 순수 예산 내 지출만 월 예산 및 소진율에서 차감
-    private decimal MonthBudgetExpense => MonthTransactions
+    private decimal PeriodBudgetExpense => PeriodTransactions
         .Where(t => t.Type == TransactionType.Expense && !t.IsOutOfBudget && !t.IsFixedExpense)
         .Sum(t => t.Amount);
 
-    // 예산 외 별도 지출 합계
-    private decimal MonthOutOfBudgetExpense => MonthTransactions
+    private decimal PeriodOutOfBudgetExpense => PeriodTransactions
         .Where(t => t.Type == TransactionType.Expense && t.IsOutOfBudget)
         .Sum(t => t.Amount);
 
-    // 고정지출 합계
-    private decimal MonthFixedExpense => MonthTransactions
+    private decimal PeriodFixedExpense => PeriodTransactions
         .Where(t => t.Type == TransactionType.Expense && t.IsFixedExpense)
         .Sum(t => t.Amount);
 
-    private decimal MonthTotalExpense => MonthBudgetExpense + MonthOutOfBudgetExpense + MonthFixedExpense;
-    private decimal MonthIncome => MonthTransactions.Where(t => t.Type == TransactionType.Income).Sum(t => t.Amount);
-    private decimal RemainingBudget => CurrentBudget - MonthBudgetExpense;
+    private decimal PeriodTotalExpense => PeriodBudgetExpense + PeriodOutOfBudgetExpense + PeriodFixedExpense;
+    private decimal PeriodIncome => PeriodTransactions.Where(t => t.Type == TransactionType.Income).Sum(t => t.Amount);
+    private decimal RemainingBudget => CurrentBudget - PeriodBudgetExpense;
 
     private double UsagePercent => CurrentBudget > 0
-        ? Math.Round((double)(MonthBudgetExpense / CurrentBudget) * 100, 1)
+        ? Math.Round((double)(PeriodBudgetExpense / CurrentBudget) * 100, 1)
         : 0;
 
-    private int RemainingDays
-    {
-        get
-        {
-            var today = DateTime.Today;
-            if (currentMonthDate.Year == today.Year && currentMonthDate.Month == today.Month)
-                return DateTime.DaysInMonth(today.Year, today.Month) - today.Day + 1;
-            if (currentMonthDate > new DateTime(today.Year, today.Month, 1))
-                return DateTime.DaysInMonth(currentMonthDate.Year, currentMonthDate.Month);
-            return 0;
-        }
-    }
+    private int RemainingDays => CurrentPeriod.RemainingDaysFrom(DateTime.Today);
 
     private decimal DailyRecommended => (RemainingBudget > 0 && RemainingDays > 0)
         ? Math.Floor(RemainingBudget / RemainingDays)
         : 0;
 
-    private List<MonthlySummaryDto> RecentSummaries => BudgetSvc.GetMonthlySummaries().Take(6).ToList();
+    private List<MonthlySummaryDto> RecentSummaries => BudgetSvc.GetRecentPeriodSummaries(CurrentPeriod, 6);
     private decimal MaxChartAmount => RecentSummaries.Count > 0
         ? RecentSummaries.Max(s => Math.Max(s.TotalIncome, s.TotalExpense))
         : 0;
 
-    private List<(string Category, decimal Total)> CategoryBreakdown => MonthTransactions
+    private List<(string Category, decimal Total)> CategoryBreakdown => PeriodTransactions
         .Where(t => t.Type == TransactionType.Expense)
         .GroupBy(t => t.Category)
         .Select(g => (Category: g.Key, Total: g.Sum(x => x.Amount)))
@@ -793,14 +838,49 @@
     {
         dotNetRef = DotNetObjectReference.Create(this);
         appData = await BudgetSvc.GetDataAsync();
+        SyncPeriodDrafts();
+        RefreshCurrentPeriod();
         SyncDefaultSelections();
-        ResetNewItemDate();
+        newItem.Date = DateTime.Today;
+    }
+
+    private void SyncPeriodDrafts()
+    {
+        periodModeDraft = PeriodSettings.Mode;
+        paydayDayDraft = Math.Clamp(PeriodSettings.PaydayDay, 1, 31);
+        excludeNextPaydayDraft = PeriodSettings.ExcludeNextPayday ? "true" : "false";
+    }
+
+    private void RefreshCurrentPeriod()
+    {
+        CurrentPeriod = BudgetSvc.GetPeriodRange(currentAnchorDate, PeriodSettings);
     }
 
     private void SwitchTab(int tab)
     {
         activeTab = tab;
         confirmClearImages = false;
+        if (tab == 2)
+        {
+            SyncPeriodDrafts();
+        }
+    }
+
+    private async Task SavePeriodSettings()
+    {
+        var updated = new BudgetPeriodSettings
+        {
+            Mode = periodModeDraft,
+            PaydayDay = Math.Clamp(paydayDayDraft, 1, 31),
+            ExcludeNextPayday = excludeNextPaydayDraft == "true"
+        };
+        await BudgetSvc.SavePeriodSettingsAsync(updated);
+        appData = await BudgetSvc.GetDataAsync();
+        SyncPeriodDrafts();
+        RefreshCurrentPeriod();
+        isEditingBudget = false;
+        ResetFilters();
+        ShowToast($"정산 기간이 '{DisplayPeriodTitle}' 기준으로 저장되었습니다.");
     }
 
     private void SetNewOutOfBudget(bool value)
@@ -877,7 +957,8 @@
             if (parsed.Date.HasValue)
             {
                 newItem.Date = parsed.Date.Value;
-                currentMonthDate = new DateTime(parsed.Date.Value.Year, parsed.Date.Value.Month, 1);
+                currentAnchorDate = parsed.Date.Value;
+                RefreshCurrentPeriod();
             }
             if (!string.IsNullOrWhiteSpace(parsed.Title))
             {
@@ -927,26 +1008,19 @@
         }
     }
 
-    private void ChangeMonth(int offset)
+    private void ChangePeriod(int offset)
     {
-        currentMonthDate = currentMonthDate.AddMonths(offset);
+        currentAnchorDate = BudgetSvc.ShiftPeriodAnchor(CurrentPeriod, offset, PeriodSettings);
+        RefreshCurrentPeriod();
         isEditingBudget = false;
         ResetFilters();
-        ResetNewItemDate();
+        newItem.Date = CurrentPeriod.Contains(DateTime.Today) ? DateTime.Today : CurrentPeriod.StartDate;
     }
 
     private void ResetFilters()
     {
         filterCategory = "ALL";
         searchKeyword = string.Empty;
-    }
-
-    private void ResetNewItemDate()
-    {
-        var today = DateTime.Today;
-        newItem.Date = (currentMonthDate.Year == today.Year && currentMonthDate.Month == today.Month)
-            ? today
-            : currentMonthDate;
     }
 
     private void SelectType(TransactionType type)
@@ -1081,10 +1155,10 @@
 
     private async Task SaveBudget()
     {
-        await BudgetSvc.SetMonthlyBudgetAsync(SelectedYearMonth, editBudgetInput);
+        await BudgetSvc.SetPeriodBudgetAsync(CurrentPeriod, editBudgetInput);
         appData = await BudgetSvc.GetDataAsync();
         isEditingBudget = false;
-        ShowToast($"{DisplayYearMonth} 예산이 설정되었습니다.");
+        ShowToast($"{DisplayPeriodTitle} 예산이 설정되었습니다.");
     }
 
     private async Task AddTransaction()
@@ -1116,7 +1190,7 @@
 
     private async Task ApplyTemplates()
     {
-        var count = await BudgetSvc.ApplyTemplatesToMonthAsync(SelectedYearMonth);
+        var count = await BudgetSvc.ApplyTemplatesToPeriodAsync(CurrentPeriod);
         appData = await BudgetSvc.GetDataAsync();
         ShowToast($"고정 내역 {count}건이 일괄 등록되었습니다.");
     }
@@ -1165,6 +1239,8 @@
             var json = await reader.ReadToEndAsync();
             var msg = await BudgetSvc.ImportJsonAsync(json, restoreOverwrite);
             appData = await BudgetSvc.GetDataAsync();
+            SyncPeriodDrafts();
+            RefreshCurrentPeriod();
             SyncDefaultSelections();
             ShowToast(msg);
         }
@@ -1187,7 +1263,7 @@
 
 <style>
     .app-container {
-        padding: 12px 14px;
+        padding: 12px 14px 80px;
     }
 
     .top-header {
@@ -1198,12 +1274,25 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 8px;
+    }
+
+    .period-title-wrap {
+        text-align: center;
+        flex: 1;
+        min-width: 0;
     }
 
     .current-month-title {
-        font-size: 1.25rem;
+        font-size: 1.15rem;
         font-weight: 700;
         margin: 0;
+    }
+
+    .period-sub-caption {
+        font-size: 0.75rem;
+        color: #64748b;
+        margin-top: 2px;
     }
 
     .nav-arrow {
@@ -1364,7 +1453,6 @@
         margin-top: 6px;
     }
 
-    /* 상단 카드 예산 외 지출 & 고정지출 요약 */
     .extra-summary-list {
         margin-top: 8px;
         padding-top: 8px;
@@ -1388,22 +1476,8 @@
 
     .text-fixed {
         color: #7c3aed;
-        .total-expense-row
-
-    {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 8px;
-        margin-top: 4px;
-        padding-top: 8px;
-        border-top: 1px solid #e2e8f0;
-        font-size: 0.85rem;
-        font-weight: 700;
-        color: #1e293b;
     }
 
-    /* 총 사용 금액 (위 예산 외 지출/고정지출 줄과 동일한 크기·점선·글꼴) */
     .total-expense-row {
         margin-top: 3px;
         padding-top: 7px;
@@ -1417,9 +1491,24 @@
             color: #334155;
             white-space: nowrap;
         }
+
+    .field-caption {
+        display: block;
+        font-size: 0.78rem;
+        color: #64748b;
+        margin-bottom: 4px;
+        font-weight: 600;
     }
 
-    /* 예산 외 지출 & 고정지출 체크박스 */
+    .period-preview-box {
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 8px 12px;
+        font-size: 0.84rem;
+        color: #334155;
+    }
+
     .oob-checkbox-row {
         display: flex;
         align-items: center;
@@ -1631,11 +1720,6 @@
         padding: 8px 8px;
         font-size: 0.86rem;
     }
-
-        input[type="date"].form-control::-webkit-date-and-time-value {
-            text-align: left;
-            margin: 0;
-        }
 
     select.form-control {
         padding-right: 26px;
@@ -2044,8 +2128,6 @@
         background: #f87171;
     }
 
-    /* 월별 추이 2줄 요약 카드 레이아웃 */
-    /* 월별 추이 2줄 요약 (기존 목록/표 스타일과 통일) */
     .summary-card-list {
         display: flex;
         flex-direction: column;
